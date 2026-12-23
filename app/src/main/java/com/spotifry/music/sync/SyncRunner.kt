@@ -136,8 +136,11 @@ fun ConnectivityManager.wifi(): Flow<Wifi?> = callbackFlow<Network?> {
         override fun onAvailable(network: Network) { here += network; trySend(here.last()) }
         override fun onLost(network: Network) { here -= network; trySend(here.lastOrNull()) }
     }
-    registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback)
-    awaitClose { unregisterNetworkCallback(callback) }
+    val registered = try {
+        registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback)
+        true
+    } catch (e: RuntimeException) { false } // Android can refuse, for example after too many requests: then there is no Wi-Fi
+    awaitClose { if (registered) unregisterNetworkCallback(callback) }
 }.distinctUntilChanged().map { n -> n?.let { Wifi(it.socketFactory) { socket -> it.bindSocket(socket) } } }
 
 /** Syncs with the paired desktop while the app is on screen. [lock] is shared with the backups: a restore and a sync never overlap. */
@@ -241,17 +244,21 @@ class SyncRunner(
     /** Not [all]: only if something changed here or on the desktop. */
     private suspend fun sync(all: Boolean): Next = withContext(Dispatchers.IO) {
         lock.withLock {
-            try { attempt(all) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                logBug(e)
-                if (e !is UpdateNeeded && network.value == null) return@withLock Next.NO_WIFI
-                status(if (e is UpdateNeeded) SyncStatus.UpdateNeeded(e.desktop) else SyncStatus.CantConnect)
-                Next.FAILED
+            try { attempt(all) } catch (e: CancellationException) { throw e } catch (e: Exception) { failed(e) } catch (e: OutOfMemoryError) {
+                failed(e) // a big library or its pictures can be too much for this phone
             }
         }
     }
 
+    private fun failed(e: Throwable): Next {
+        logBug(e)
+        if (e !is UpdateNeeded && network.value == null) return Next.NO_WIFI
+        status(if (e is UpdateNeeded) SyncStatus.UpdateNeeded(e.desktop) else SyncStatus.CantConnect)
+        return Next.FAILED
+    }
+
     /** Only the kind: the error log is pasted into public bug reports. */
-    private fun logBug(e: Exception) { if (e !is IOException) Log.w("sync", e.javaClass.name) }
+    private fun logBug(e: Throwable) { if (e !is IOException) Log.w("sync", e.javaClass.name) }
 
     private suspend fun attempt(all: Boolean): Next {
         applier.finishLeftovers()

@@ -53,6 +53,8 @@ private const val CALL_S = 600L
 /** The desktop may plan or apply a whole library before it answers. */
 private const val PATIENT_READ_S = 180L
 private const val MAX_NAME = 200
+/** Anyone on the Wi-Fi can answer the search, and each address is tried in turn. */
+private const val MAX_FOUND = 5
 private val JSON = "application/json".toMediaType()
 
 /** This device's key. [id] is the SHA-256 of the public key. */
@@ -112,7 +114,7 @@ internal fun askNetwork(
     repeat(2) { socket.send(DatagramPacket(ask, ask.size, target)) }
     val found = LinkedHashSet<InetAddress>()
     val until = System.nanoTime() + waitMs * 1_000_000L
-    while (true) {
+    while (found.size < MAX_FOUND) {
         val left = (until - System.nanoTime()) / 1_000_000
         if (left <= 0) break
         socket.soTimeout = left.toInt()

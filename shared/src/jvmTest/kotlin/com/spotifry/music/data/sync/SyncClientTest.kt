@@ -421,6 +421,22 @@ class SyncClientTest {
         assertEquals(listOf(home), find(*wrong, "SPOTIFRY-SYNC 1 47821", "SPOTIFRY-SYNC 1 47821"))
     }
 
+    @Test fun only_the_first_five_addresses_count() {
+        val all = (1..7).map { InetAddress.getByName("127.0.0.$it") }
+        val fakes = all.map { DatagramSocket(0, it) }
+        try {
+            fakes[0].soTimeout = 5_000
+            val answering = thread {
+                val p = DatagramPacket(ByteArray(64), 64)
+                fakes[0].receive(p)
+                val reply = "SPOTIFRY-SYNC 1 47821".toByteArray()
+                for (f in fakes) repeat(2) { f.send(DatagramPacket(reply, reply.size, p.socketAddress)) }
+            }
+            assertEquals(all.take(5), askNetwork({}, 400, InetSocketAddress(all[0], fakes[0].localPort)) { true })
+            answering.join()
+        } finally { fakes.forEach { it.close() } }
+    }
+
     @Test fun only_home_addresses_are_found() {
         for (a in listOf("10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.20", "169.254.7.7")) assertTrue(a, isHomeAddress(InetAddress.getByName(a)))
         for (a in listOf("127.0.0.1", "8.8.8.8", "100.64.0.1", "172.15.0.1", "172.32.0.1", "::1", "fe80::1", "fd00::1")) assertFalse(a, isHomeAddress(InetAddress.getByName(a)))

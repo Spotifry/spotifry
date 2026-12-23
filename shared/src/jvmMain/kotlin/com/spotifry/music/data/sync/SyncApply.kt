@@ -244,7 +244,7 @@ class SyncApply(
                 // on the disk before the database names it
                 FileOutputStream(f).use { it.write(b.toByteArray()); it.fd.sync() }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             files.values.forEach { it.delete() }
             throw e
         }

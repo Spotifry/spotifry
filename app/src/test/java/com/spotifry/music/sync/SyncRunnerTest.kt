@@ -1,12 +1,15 @@
 package com.spotifry.music.sync
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkRequest
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.spotifry.music.data.BackupFile
 import com.spotifry.music.data.Backups
 import com.spotifry.music.data.BadgeSeen
+import com.spotifry.music.data.Prefs
 import com.spotifry.music.data.RadioFavourites
 import com.spotifry.music.data.RestoreQueue
 import com.spotifry.music.data.Settings
@@ -19,12 +22,14 @@ import com.spotifry.music.data.sync.PairCode
 import com.spotifry.music.data.sync.SyncKey
 import com.spotifry.music.data.sync.SyncOutside
 import com.spotifry.music.data.sync.pairDigits
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -58,6 +63,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowConnectivityManager
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -88,6 +96,15 @@ private fun plan(vararg ops: String, want: List<String> = emptyList(), assign: S
     return """{"state":"apply","syncId":"$id","ops":[${ops.joinToString()}],"copy":{"set":[$set],"gone":[$gone]},"assign":$assign,"songs":[],"want":[${want.joinToString { "\"$it\"" }}]}"""
 }
 private fun playlist(name: String, cover: String? = null) = """{"name":"$name","createdAt":1,"logoTint":true${cover?.let { ""","cover":"$it"""" }.orEmpty()}}"""
+
+/** Android refuses to tell about the network, for example to an app that asked too often. */
+@Implements(ConnectivityManager::class)
+class RefusingConnectivity : ShadowConnectivityManager() {
+    @Implementation override fun registerNetworkCallback(request: NetworkRequest?, callback: ConnectivityManager.NetworkCallback?) { throw refusal }
+    /** What Android does for a callback it doesn't know. */
+    @Implementation override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback?) { throw IllegalArgumentException("not registered") }
+    companion object { var refusal: RuntimeException = SecurityException() }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -182,21 +199,28 @@ class SyncRunnerTest {
         override fun delete() { key = null }
     }
 
-    private inner class Phone(val desktop: Desktop, paired: Boolean = true) {
+    private inner class Phone(val desktop: Desktop, paired: Boolean = true, network: Flow<Wifi?>? = null) {
         private val n = phones.size
         val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).addCallback(AppDatabase.ADD_SYNC_TABLES).build()
         val app = context.getSharedPreferences("app$n", 0)
         val trims = context.getSharedPreferences("trims$n", 0)
-        val covers: File = tmp.newFolder("covers$n")
-        val outside = SyncOutside(app.asPrefs(), trims.asPrefs(), covers, tmp.newFolder("logos$n"), tmp.newFolder("artists$n"))
+        /** The step that runs out of memory. */
+        @Volatile var short: String? = null
+        private fun need(step: String) { if (short == step) throw OutOfMemoryError() }
+        val covers: File = object : File(tmp.newFolder("covers$n").path) {
+            override fun listFiles(): Array<File>? { need("finding pictures"); return super.listFiles() }
+            override fun mkdirs(): Boolean { if (list()!!.isNotEmpty()) need("saving the second picture"); return super.mkdirs() }
+        }
+        private val stored = trims.asPrefs()
+        val outside = SyncOutside(app.asPrefs(), object : Prefs by stored { override val all get() = need("reading").let { stored.all } }, covers, tmp.newFolder("logos$n"), tmp.newFolder("artists$n"))
         val settings = Settings(app)
         val waiting = RestoreQueue(context.getSharedPreferences("waiting$n", 0), db.songs(), {}, { false })
         val lock = Mutex()
         val wifi = MutableStateFlow<Wifi?>(Wifi(SocketFactory.getDefault()) {})
         val keys = Keys(phoneKey.takeIf { paired })
         @Volatile var found: List<String> = emptyList()
-        val runner = SyncRunner(db, outside, waiting, settings, RadioFavourites(app.asPrefs()), app, trims, lock, wifi, keys, { "Pixel 8" }, background, { 77L }, desktop.server.port) { found }
+        val runner = SyncRunner(db, outside, waiting, settings, RadioFavourites(app.asPrefs()), app, trims, lock, network ?: wifi, keys, { "Pixel 8" }, background, { 77L }, desktop.server.port) { found }
         val status get() = runner.view.value.status
         private var job: Job? = null
 
@@ -512,6 +536,26 @@ class SyncRunnerTest {
         until("from the start again") { d.log.size == before + 1 }
     }
 
+    @Test fun running_out_of_memory_is_a_failure_like_another() {
+        for (step in listOf("reading", "finding pictures", "saving the second picture")) {
+            val d = Desktop(); val p = Phone(d)
+            d.pictures[hash(COVER)] = COVER
+            d.pictures[hash(OWN_COVER)] = OWN_COVER
+            d.plan = { plan(op("playlist", UID, playlist("One", hash(COVER))), op("playlist", "2".repeat(32), playlist("Two", hash(OWN_COVER)))) }
+            p.short = step
+            p.open()
+            until("failed at $step") { p.status == SyncStatus.CantConnect }
+            assertFalse(step, p.lock.isLocked)
+            assertEquals(step, emptyList<String>(), p.playlists().map { it.name })
+            assertEquals(step, emptyList<String>(), p.covers.list()!!.toList())
+            p.short = null
+            pass(60_100)
+            until("synced after $step") { p.status == SyncStatus.Idle && "POST done" in d.log }
+            assertEquals(step, setOf("One", "Two"), p.playlists().map { it.name }.toSet())
+            assertEquals(step, 2, p.covers.list()!!.size)
+        }
+    }
+
     @Test fun a_desktop_that_asks_its_user_is_tried_at_the_next_check() {
         val d = Desktop(); val p = Phone(d)
         d.plan = { WAITING }
@@ -680,6 +724,32 @@ class SyncRunnerTest {
         assertEquals(0, d.log.size)
         p.wifi.value = wifi
         until("synced") { p.status == SyncStatus.Idle && d.syncs == 1 }
+    }
+
+    @Config(shadows = [RefusingConnectivity::class])
+    @Test fun a_refused_network_callback_counts_as_no_wifi() {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        for (refusal in listOf(SecurityException(), RuntimeException("too many requests"))) {
+            RefusingConnectivity.refusal = refusal
+            val seen = ArrayList<Wifi?>()
+            val collecting = screen.async { connectivity.wifi().collect { seen += it } }
+            quiet()
+            assertEquals(listOf<Wifi?>(null), seen)
+            assertNull(collecting.takeIf { it.isCompleted }?.getCompletionExceptionOrNull())
+            collecting.cancel()
+            until("closed") { collecting.isCompleted }
+            assertTrue("${collecting.getCompletionExceptionOrNull()}", collecting.getCompletionExceptionOrNull() is CancellationException)
+
+            val d = Desktop(); val p = Phone(d, network = connectivity.wifi())
+            p.open()
+            pass(3_100)
+            until("no wifi") { p.status == SyncStatus.NoWifi }
+            p.leave()
+            val pairing = screen.async { p.runner.pair(code(d)) {} }
+            pass(3_100)
+            until("pairing ended") { pairing.isCompleted }
+            assertEquals(PairResult.CantConnect, pairing.getCompleted())
+        }
     }
 
     private fun Phone.statuses() = CopyOnWriteArrayList<SyncStatus>().also { all -> background.launch(Dispatchers.Unconfined) { runner.view.collect { all.addIfAbsent(it.status) } } }
