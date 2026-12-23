@@ -33,7 +33,7 @@ class PlaylistCoverUiTest {
     private var id = 0L
     private val store = androidx.lifecycle.ViewModelStore()
 
-    @Before fun setUp() = runBlocking {
+    @Before fun setUp() = runBlocking<Unit> {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
         vm = androidx.lifecycle.ViewModelProvider(store, object : androidx.lifecycle.ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -82,6 +82,27 @@ class PlaylistCoverUiTest {
         compose.onNodeWithContentDescription("Rename or change cover").performClick()
         compose.onNodeWithText("Change cover").performClick()
         compose.onNodeWithText("Use default cover").assertIsDisplayed()
+    }
+
+    @Test fun aPlaylistThatDisappearsLeavesThePageOnce() {
+        var backs = 0
+        compose.setContent { MusicTheme { PlaylistDetailScreen(vm, id, { backs++ }, { _, _ -> }, 0.dp) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Road trip") > 0 }
+        compose.runOnIdle { assert(backs == 0) }
+        runBlocking { db.playlists().delete(id) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Road trip") == 0 && backs > 0 }
+        compose.runOnIdle { assert(backs == 1) { "left $backs times" } }
+    }
+
+    @Test fun deletingFromThePageLeavesOnce() {
+        var backs = 0
+        compose.setContent { MusicTheme { PlaylistDetailScreen(vm, id, { backs++ }, { _, _ -> }, 0.dp) } }
+        compose.waitUntil(5_000) { runCatching { compose.onNodeWithContentDescription("Playlist options").assertIsDisplayed() }.isSuccess }
+        compose.onNodeWithContentDescription("Playlist options").performClick()
+        compose.onNodeWithText("Delete playlist").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Road trip") == 0 }
+        compose.runOnIdle { assert(backs == 1) { "left $backs times" } }
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextCount(t: String) =

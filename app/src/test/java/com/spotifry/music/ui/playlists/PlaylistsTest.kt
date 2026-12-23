@@ -91,6 +91,17 @@ class PlaylistsTest {
         vm.playlists.await { it.single().songCount == 0 }
     }
 
+    @Test fun addingToADeletedPlaylistSaysSo() = runBlocking<Unit> {
+        vm.create("Mix")
+        val id = vm.playlists.await { it.isNotEmpty() }.single().id
+        assertEquals(true, vm.addSong(id, testSong))
+        val row = vm.takeOut(id, testSong.id)!!
+        vm.delete(id)
+        vm.playlists.await { it.isEmpty() }
+        assertEquals(false, vm.addSong(id, testSong))
+        assertEquals(false, vm.putBack(row))
+    }
+
     @Test fun deletingPlaylistKeepsSongRowsThePlayerReads() = runBlocking<Unit> {
         vm.create("Mix")
         val id = vm.playlists.await { it.isNotEmpty() }.single().id

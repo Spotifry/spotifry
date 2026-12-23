@@ -1,6 +1,7 @@
 package com.spotifry.music.ui.playlists
 
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -125,6 +126,14 @@ fun PlaylistDetailScreen(
 ) {
     val all by vm.playlists.collectAsStateWithLifecycle()
     val playlist = all.firstOrNull { it.id == id }
+    val read by vm.playlistsRead.collectAsStateWithLifecycle()
+    var left by remember(id) { mutableStateOf(false) }
+    // gone from elsewhere. Resumed only: a page already sliding away must not pop the one under it
+    if (read && playlist == null && !left) LifecycleResumeEffect(id) {
+        left = true
+        onBack()
+        onPauseOrDispose {}
+    }
     val covers by vm.covers.collectAsStateWithLifecycle()
     val coverPath = playlistCoverPath(playlist)
     var order by remember(id) { mutableStateOf(vm.orderOf(id)) }
@@ -248,7 +257,7 @@ fun PlaylistDetailScreen(
         onDismissRequest = { deleting = false },
         title = { Text("Delete this playlist?") },
         text = { Text("The songs stay on the phone. Only the playlist goes.") },
-        confirmButton = { TextButton({ vm.delete(id); deleting = false; onBack() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
+        confirmButton = { TextButton({ left = true; vm.delete(id); deleting = false; onBack() }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete") } },
         dismissButton = { TextButton({ deleting = false }) { Text("Keep it") } },
     )
 }

@@ -87,7 +87,7 @@ class PlaylistsViewModel(
         viewModelScope.launch {
             val free = com.spotifry.music.data.ShareText.freeName(name.trim(), playlists.value.map { it.name })
             val id = dao.create(free)
-            list.forEach { addSongNow(id, it) }
+            if (!list.all { addSongNow(id, it) }) return@launch
             onDone(id, free)
         }
     }
@@ -153,14 +153,15 @@ class PlaylistsViewModel(
         pendingCovers.remove(id)
         withContext(Dispatchers.IO) { coverFiles?.delete(c.old) }
     }
-    fun addSong(playlistId: Long, song: Song) { viewModelScope.launch { addSongNow(playlistId, song) } }
+    /** False when the playlist is gone. */
+    suspend fun addSong(playlistId: Long, song: Song): Boolean = addSongNow(playlistId, song)
     fun removeSong(playlistId: Long, songId: String) { viewModelScope.launch { dao.removeSong(playlistId, songId) } }
     /** Ids of the playlists that already hold [songId], for the ticks in "Add to playlist". */
     fun playlistsWith(songId: String): Flow<Set<Long>> = dao.observePlaylistIdsWith(songId).map { it.toSet() }
     /** Takes the song out and returns its row (position included), for Undo; null if it wasn't there. */
     suspend fun takeOut(playlistId: Long, songId: String): PlaylistSongEntity? =
         dao.row(playlistId, songId)?.also { dao.removeSong(playlistId, songId) }
-    /** Undo for [takeOut]: the song goes back at the same spot. */
+    /** Undo for [takeOut]: the song goes back at the same spot. False when the playlist is gone. */
     suspend fun putBack(row: PlaylistSongEntity) = dao.putBack(row)
     fun play(list: List<Song>, index: Int, from: String? = null) = player.playList(list, index, from)
 
@@ -173,8 +174,8 @@ class PlaylistsViewModel(
     }
     fun shuffle(list: List<Song>, from: String) = player.shuffleList(list, from)
 
-    private suspend fun addSongNow(playlistId: Long, song: Song) {
+    private suspend fun addSongNow(playlistId: Long, song: Song): Boolean {
         songs.upsert(song.toEntity())
-        dao.addSong(playlistId, song.id)
+        return dao.addSong(playlistId, song.id)
     }
 }

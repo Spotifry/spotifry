@@ -849,12 +849,13 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
             val holding by remember(song.id) { plVm.playlistsWith(song.id) }.collectAsStateWithLifecycle(emptySet())
             AddToPlaylistSheet(song.title, playlists, holding, { p, has ->
                 snackbar.currentSnackbarData?.dismiss()
-                if (!has) {
-                    plVm.addSong(p.id, song)
-                    scope.launch { snackbar.showSnackbar("Added to \"${p.name}\"", duration = androidx.compose.material3.SnackbarDuration.Short) }
+                if (!has) scope.launch {
+                    val message = if (plVm.addSong(p.id, song)) "Added to \"${p.name}\"" else "That playlist was deleted."
+                    snackbar.showSnackbar(message, duration = androidx.compose.material3.SnackbarDuration.Short)
                 } else scope.launch {
                     val row = plVm.takeOut(p.id, song.id) ?: return@launch
-                    if (snackbar.showSnackbar("Removed from \"${p.name}\"", "Undo", duration = androidx.compose.material3.SnackbarDuration.Short) == androidx.compose.material3.SnackbarResult.ActionPerformed) plVm.putBack(row)
+                    if (snackbar.showSnackbar("Removed from \"${p.name}\"", "Undo", duration = androidx.compose.material3.SnackbarDuration.Short) == androidx.compose.material3.SnackbarResult.ActionPerformed && !plVm.putBack(row))
+                        snackbar.showSnackbar("That playlist was deleted.", duration = androidx.compose.material3.SnackbarDuration.Short)
                 }
             }, { newFor = song }) { addTo = null }
         }

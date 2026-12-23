@@ -104,7 +104,10 @@ class PlaylistImport(
             if (list.songs.isEmpty()) { _state.value = ImportState.Failed(EMPTY); return@launch }
             val playlistId = playlists.create(list.name)
             importing = playlistId
-            list.songs.forEach { songs.upsert(it.toEntity()); playlists.addSong(playlistId, it.id) }
+            list.songs.forEach {
+                songs.upsert(it.toEntity())
+                if (!playlists.addSong(playlistId, it.id)) { importing = null; _state.value = ImportState.Failed(DELETED); return@launch }
+            }
             importing = null
             val note = listOfNotNull(
                 if (list.skipped > 0) "${list.skipped} skipped: unavailable or too long." else null,
@@ -134,7 +137,9 @@ class PlaylistImport(
                 }
                 group.zip(found).forEach { (track, song) ->
                     if (song != null) {
-                        songs.upsert(song.toEntity()); playlists.addSong(playlistId, song.id); added++
+                        songs.upsert(song.toEntity())
+                        if (!playlists.addSong(playlistId, song.id)) { importing = null; _state.value = ImportState.Failed(DELETED); return }
+                        added++
                     } else missing += track
                     recent[recent.indexOfFirst { it.first === track && it.second == null }] = track to (song != null)
                 }
@@ -153,5 +158,6 @@ class PlaylistImport(
         const val PARALLEL = 3
         const val OPEN_FAILED = "Couldn't open that playlist. Check it's public and you're online."
         const val EMPTY = "That playlist has no songs."
+        const val DELETED = "That playlist was deleted."
     }
 }

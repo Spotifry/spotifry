@@ -53,7 +53,13 @@ abstract class PlaylistDao {
             "SELECT :playlistId, :songId, COALESCE(MAX(position), -1) + 1, :addedAt FROM playlist_songs WHERE playlistId = :playlistId"
     )
     protected abstract suspend fun insertSong(playlistId: Long, songId: String, addedAt: Long)
-    suspend fun addSong(playlistId: Long, songId: String) = insertSong(playlistId, songId, System.currentTimeMillis())
+    /** False when the playlist is gone: OR IGNORE does not cover the foreign key, so the insert would throw. */
+    @Transaction
+    open suspend fun addSong(playlistId: Long, songId: String): Boolean {
+        if (byId(playlistId) == null) return false
+        insertSong(playlistId, songId, System.currentTimeMillis())
+        return true
+    }
 
     @Query("UPDATE playlist_songs SET position = :position WHERE playlistId = :playlistId AND songId = :songId")
     protected abstract suspend fun setPosition(playlistId: Long, songId: String, position: Int)
@@ -68,12 +74,15 @@ abstract class PlaylistDao {
     @Query("UPDATE playlist_songs SET position = position + 1 WHERE playlistId = :playlistId AND position >= :position")
     protected abstract suspend fun makeRoomAt(playlistId: Long, position: Int)
     @Insert(onConflict = OnConflictStrategy.IGNORE) protected abstract suspend fun insertRow(row: PlaylistSongEntity)
-    /** Puts a removed [row] back at its old position, moving the songs from there down one. */
+    /** Puts a removed [row] back at its old position, moving the songs from there down one. False when the playlist is gone. */
     @Transaction
-    open suspend fun putBack(row: PlaylistSongEntity) {
-        if (row(row.playlistId, row.songId) != null) return
-        makeRoomAt(row.playlistId, row.position)
-        insertRow(row)
+    open suspend fun putBack(row: PlaylistSongEntity): Boolean {
+        if (byId(row.playlistId) == null) return false
+        if (row(row.playlistId, row.songId) == null) {
+            makeRoomAt(row.playlistId, row.position)
+            insertRow(row)
+        }
+        return true
     }
 
     /** Every song that is in at least one playlist, for the mark on song rows. */
