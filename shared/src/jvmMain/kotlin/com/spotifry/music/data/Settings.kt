@@ -8,7 +8,6 @@ import com.spotifry.music.player.eqFromOldBands
 import com.spotifry.music.data.source.AddOn
 import com.spotifry.music.data.source.addOnKey
 import com.spotifry.music.data.sync.ItemKey
-import com.spotifry.music.data.sync.SYNC_STAMP
 import com.spotifry.music.data.sync.SyncOp
 import com.spotifry.music.data.sync.editLines
 import com.spotifry.music.data.sync.editObjects
@@ -448,7 +447,7 @@ class Settings(private val prefs: Prefs) {
      * Changes that sync brought, already checked against what is here: stored as received and shown at once, so the next edit
      * keeps them. Main thread only, where the screens edit too. [logos]: the file of each new artist logo. [stamp] marks the file as synced.
      */
-    fun applySynced(ops: List<SyncOp>, logos: Map<ItemKey, String> = emptyMap(), stamp: Boolean = false) {
+    fun applySynced(ops: List<SyncOp>, logos: Map<ItemKey, String> = emptyMap()) {
         val e = prefs.edit()
         val texts = HashMap<String, String>()
         fun edit(pref: String, change: (String) -> String) { texts[pref] = change(texts[pref] ?: prefs.getString(pref, null).orEmpty()) }
@@ -489,7 +488,6 @@ class Settings(private val prefs: Prefs) {
         texts.forEach { (pref, s) -> e.putString(pref, s) }
         if (names != _addOnNames.value) e.putString(ADD_ON_NAMES, JSONObject(names).toString())
         notSuggested?.let { e.putStringSet(NOT_SUGGESTED, it) }
-        if (stamp) e.putString(SYNC_STAMP, "1")
         val written = e.commit()
         _name.value = readName(); _bio.value = readBio(); _frame.value = readFrame()
         _artists.value = readArtists(); _artistNames.value = readArtistNames()

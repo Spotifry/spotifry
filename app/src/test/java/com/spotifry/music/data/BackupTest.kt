@@ -37,7 +37,7 @@ class BackupTest {
     private lateinit var backups: Backups
 
     @Before fun open() {
-        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().addCallback(AppDatabase.ADD_SYNC_TABLES).build()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         app = context.getSharedPreferences("app-test", 0).also { it.edit().clear().commit() }
         trims = context.getSharedPreferences("trims-test", 0).also { it.edit().clear().commit() }
         val waiting = context.getSharedPreferences("waiting-test", 0).also { it.edit().clear().commit() }
@@ -118,7 +118,7 @@ class BackupTest {
     @Test fun restoreIntoAnEmptyPhone() = runBlocking {
         fill()
         val b = backups.build()
-        val otherDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().addCallback(AppDatabase.ADD_SYNC_TABLES).build()
+        val otherDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         val otherApp = context.getSharedPreferences("other-app", 0).also { it.edit().clear().commit() }
         val otherTrims = context.getSharedPreferences("other-trims", 0).also { it.edit().clear().commit() }
         val otherQueue = RestoreQueue(context.getSharedPreferences("other-waiting", 0).also { it.edit().clear().commit() }, otherDb.songs(), {}, { false })
@@ -325,7 +325,7 @@ class BackupTest {
     }
 
     private fun otherPhone(dir: java.io.File?): Pair<AppDatabase, Backups> {
-        val otherDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().addCallback(AppDatabase.ADD_SYNC_TABLES).build()
+        val otherDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         val otherQueue = RestoreQueue(context.getSharedPreferences("other-waiting", 0).also { it.edit().clear().commit() }, otherDb.songs(), {}, { false })
         val otherApp = context.getSharedPreferences("other-app", 0).also { it.edit().clear().commit() }
         return otherDb to Backups(otherDb.backup(), otherApp, context.getSharedPreferences("other-trims", 0), otherQueue, "1.0", { 50L }, dir)

@@ -6,7 +6,6 @@ import com.spotifry.music.data.RadioFavourites
 import com.spotifry.music.data.RestoreQueue
 import com.spotifry.music.data.Settings
 import com.spotifry.music.data.db.AppDatabase
-import com.spotifry.music.data.db.FIRST_SYNC
 import com.spotifry.music.data.db.ListenEntity
 import com.spotifry.music.data.db.PlayCountEntity
 import com.spotifry.music.data.db.PlaylistEntity
@@ -148,7 +147,7 @@ class SyncApply(
                 val files = savePictures(neededPictures(reply, pictures))
                 old += files.values
                 dao.library(outside) // hashes every picture: no file is read inside the transaction
-                dao.transaction { Changes(reply, sent, files, old).apply() }
+                dao.transaction { Changes(reply.withoutMissing(files.keys), sent, files, old).apply() }
                 old += finish()
             } finally {
                 deleteUnused(old)
@@ -162,18 +161,33 @@ class SyncApply(
     private fun fieldsOf(kind: String) = when (kind) { "playlist" -> listOf("cover", "nameLogo"); "artistName" -> listOf("logoFile"); else -> emptyList() }
     private fun folderOf(field: String) = when (field) { "cover" -> outside.playlistCovers; "nameLogo" -> outside.playlistLogos; else -> outside.artistLogos }
 
-    /** The pictures the ops bring, checked. */
+    /** The pictures the ops bring, checked. One that nobody has is left out. */
     private fun neededPictures(reply: SyncReply, pictures: Map<String, ByteString>): Map<Place, ByteString> {
         pictures.forEach { (hash, b) -> need(b.size <= MAX_COVER_BYTES && b.sha256().hex() == hash, "picture") }
         val needed = LinkedHashMap<Place, ByteString>()
         for (op in reply.ops) for (field in fieldsOf(op.item.kind)) {
             fun hash(v: String?) = v?.let { JSONObject(it).opt(field) as? String }
             val hash = hash(op.new)?.takeIf { it != hash(op.old) } ?: continue
-            val b = pictures[hash] ?: outside.pictureFile(hash)?.readBytes()?.toByteString()?.takeIf { it.sha256().hex() == hash } ?: throw BadReply("a picture is missing")
+            val b = pictures[hash] ?: outside.pictureFile(hash)?.readBytes()?.toByteString()?.takeIf { it.sha256().hex() == hash } ?: continue
             need(if (field == "cover") isJpeg(b) else isPng(b), "picture")
             needed[Place(op.item, field)] = b
         }
         return needed
+    }
+
+    /** A picture that isn't in [found] keeps its old value, in the op and in the copy, so the next sync reports nothing. */
+    private fun SyncReply.withoutMissing(found: Set<Pair<ItemKey, String>>): SyncReply {
+        val set = copySet.toMutableMap()
+        val ops = ops.map { op ->
+            val new = op.new?.takeIf { fieldsOf(op.item.kind).isNotEmpty() }?.let(::JSONObject) ?: return@map op
+            val old = JSONObject(op.old ?: "{}")
+            val missing = fieldsOf(op.item.kind).filter { new.opt(it) is String && new.opt(it) != old.opt(it) && (op.item to it) !in found }
+            if (missing.isEmpty()) return@map op
+            fun kept(v: JSONObject) = canonical(missing.fold(v) { o, field -> o.put(field, old.opt(field)) })
+            set[op.item]?.let { set[op.item] = kept(JSONObject(it)) }
+            SyncOp(op.item, op.old, kept(new))
+        }
+        return SyncReply(syncId, ops, set, copyGone, assign, songs, want)
     }
 
     /** A file of its own for each place, under a new name, by item and field. */
@@ -231,7 +245,7 @@ class SyncApply(
         /** One row per change, since Android can't read one very large value. */
         private fun todo(): List<String> = reply.ops.filter { it.item.kind !in DATABASE_KINDS && !(it.item.kind == "saved" && it.item in now.items) }.map {
             JSONObject().put("kind", it.item.kind).put("key", it.item.key).put("old", it.old).put("new", it.new).put("file", files[it.item to "logoFile"]?.name).toString()
-        } + if (r.first) listOf(FIRST_SYNC) else emptyList()
+        }
 
         private suspend fun addSongs(ops: List<SyncOp>) {
             val here = r.songs.associate { it.id to it.toSong() }
@@ -386,10 +400,8 @@ class SyncApply(
 
     /** Writes what sync_todo still holds, then empties it. Returns the artist logos this replaced. */
     private suspend fun finish(): List<File> {
-        val left = dao.todo().map(::JSONObject)
-        if (left.isEmpty()) return emptyList()
-        val first = left.any { it.optBoolean("first") }
-        val rows = left.filter { it.has("kind") }
+        val rows = dao.todo().map(::JSONObject)
+        if (rows.isEmpty()) return emptyList()
         fun JSONObject.op() = SyncOp(ItemKey(getString("kind"), getString("key")), opt("old") as? String, opt("new") as? String)
         val (saved, ops) = rows.map { it.op() }.partition { it.item.kind == "saved" }
         val logos = rows.filter { it.has("file") }.associate { it.op().item to it.getString("file") }
@@ -403,9 +415,8 @@ class SyncApply(
             val (keep, not) = ops.partition { it.item !in now.leftOut && it.item.kind !in now.closed && canStore(it) }
             val go = keep.filter { now.items[it.item] == it.old && it.old != it.new }.groupBy { it.item.kind }
             radio.applySynced(go["station"].orEmpty())
-            // after the stations: they share a file, and its stamp must not be there before they are
-            settings.applySynced((go - "station" - "trim").values.flatten(), logos, stamp = first)
-            outside.applySynced(go["trim"].orEmpty(), stamp = first)
+            settings.applySynced((go - "station" - "trim").values.flatten(), logos)
+            outside.applySynced(go["trim"].orEmpty())
             not.associate { it.item to it.old }
         }
         val here = db.backup().savedIds().toSet()

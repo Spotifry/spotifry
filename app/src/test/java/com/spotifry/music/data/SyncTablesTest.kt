@@ -78,12 +78,13 @@ class SyncTablesTest {
                 """"kind":"playlist","key":"$uid","new":{"name":"P","createdAt":1,"logoTint":true}""", """"kind":"trim","key":"a","new":"1,2"""",
             )
             val reply = parseReply("""{"syncId":"s1","ops":[${ops.joinToString { "{$it}" }}],"copy":{"set":[${ops.joinToString { "{${it.replace("\"new\"", "\"value\"")}}" }}],"gone":[]},"assign":{},"songs":[],"want":[]}""")
+            val sent = db.sync().changes(outside).library
             val sql = db.openHelper.writableDatabase
             sql.execSQL("CREATE TRIGGER stop BEFORE UPDATE ON sync_state BEGIN SELECT RAISE(ABORT, 'stop'); END")
-            assertTrue(runCatching { sync.apply(reply, db.sync().library(outside), emptyMap()) }.isFailure)
+            assertTrue(runCatching { sync.apply(reply, sent, emptyMap()) }.isFailure)
             assertEquals(0, db.sync().library(outside).items.size)
             sql.execSQL("DROP TRIGGER stop")
-            sync.apply(reply, db.sync().library(outside), emptyMap())
+            sync.apply(reply, sent, emptyMap())
             assertEquals(ops.size, db.sync().library(outside).items.size)
             assertEquals(listOf("X"), settings.artists.value.map { it.name })
             val changes = db.sync().changes(outside)

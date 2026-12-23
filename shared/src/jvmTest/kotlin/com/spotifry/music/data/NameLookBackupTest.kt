@@ -29,7 +29,7 @@ class NameLookBackupTest {
 
     private fun device(): Device {
         val db = Room.inMemoryDatabaseBuilder<AppDatabase>(factory = { AppDatabase_Impl() })
-            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).addCallback(AppDatabase.ADD_SYNC_TABLES).build().also(open::add)
+            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build().also(open::add)
         val app = MemoryPrefs()
         val root = Files.createTempDirectory("names").toFile().also { it.deleteOnExit() }
         val pl = File(root, "playlist_logos"); val ar = File(root, "artist_logos")

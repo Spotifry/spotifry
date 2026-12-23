@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** What a picture not hashed before counts as where files can't be read: equal to no hash, so what it belongs to is left alone. */
 private const val NOT_READ = "?"
 
-/** In both settings files once they have synced. A file without it was lost or replaced, so what it lacks was not removed. */
+/** In both settings files since the last first sync was made. A file without it was lost or replaced, so what it lacks was not removed. */
 const val SYNC_STAMP = "sync_stamp"
 
 /** The part of the library kept outside music.db. Stored text is read raw, so values from a newer app survive. */
@@ -26,6 +26,9 @@ class SyncOutside(private val app: Prefs, private val trims: Prefs, internal val
     private val hashes = ConcurrentHashMap<String, String>()
 
     val stamped: Boolean get() = app.contains(SYNC_STAMP) && trims.contains(SYNC_STAMP)
+
+    /** Only for a first sync: later it would hide a lost file. */
+    internal fun stamp() = listOf(app, trims).forEach { check(it.edit().putString(SYNC_STAMP, "1").commit()) { "stamp not written" } }
 
     fun items(): Items = read().items
 
@@ -118,10 +121,9 @@ class SyncOutside(private val app: Prefs, private val trims: Prefs, internal val
     internal fun artistLogoNames(): List<String> = (app.all[Settings.ARTIST_NAMES] as? String).orEmpty().lines().mapNotNull { it.split('\t').getOrNull(3) }.filter { it.isNotEmpty() && isPlainFileName(it) }
 
     /** Writes trims that sync brought, already checked against what is here. Trims are read from the file each time, so nothing else needs to know. */
-    internal fun applySynced(ops: List<SyncOp>, stamp: Boolean) {
+    internal fun applySynced(ops: List<SyncOp>) {
         val e = trims.edit()
         for (op in ops) if (op.new == null) e.remove(op.item.key) else e.putString(op.item.key, JSONTokener(op.new).nextValue() as String)
-        if (stamp) e.putString(SYNC_STAMP, "1")
         check(e.commit()) { "trims not written" }
     }
 }

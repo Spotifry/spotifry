@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.SkipQueryVerification
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
@@ -154,7 +153,6 @@ abstract class PlayCountDao {
 /** Reads everything for a backup, and merges one in: never overwrites newer data, and doing it twice changes nothing. */
 @Dao
 abstract class BackupDao {
-    @SkipQueryVerification @Query("DELETE FROM sync_todo WHERE body = '$FIRST_SYNC'") protected abstract suspend fun dropFirstSync()
     @Query("SELECT * FROM songs") abstract suspend fun songs(): List<SongEntity>
     @Query("SELECT id FROM songs WHERE filePath IS NOT NULL") abstract suspend fun savedIds(): List<String>
     @Query("SELECT * FROM playlists ORDER BY id") abstract suspend fun playlists(): List<PlaylistEntity>
@@ -190,7 +188,6 @@ abstract class BackupDao {
     /** Returns this phone's id for each of the backup's playlists, in order, and whether the merge made it. */
     @Transaction
     open suspend fun merge(b: com.spotifry.music.data.BackupFile): List<Pair<Long, Boolean>> {
-        dropFirstSync() // or finishing that sync would stamp the settings this replaces
         b.songs.forEach { insertSong(it.copy(savedAt = null, filePath = null, thumbPath = null)) }
         // the nth playlist of a name is the nth one here, so two with the same name stay two
         val here = playlists().groupBy({ it.name }, { it.id }).mapValues { ArrayDeque(it.value) }

@@ -25,7 +25,7 @@ class BackupRoundTripTest {
 
     private fun device(): Triple<AppDatabase, MemoryPrefs, Backups> {
         val db = Room.inMemoryDatabaseBuilder<AppDatabase>(factory = { AppDatabase_Impl() })
-            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).addCallback(AppDatabase.ADD_SYNC_TABLES).build().also(open::add)
+            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build().also(open::add)
         val app = MemoryPrefs(); val trims = MemoryPrefs()
         val queue = RestoreQueue(MemoryPrefs(), db.songs(), save = {}, metered = { false }).also(queues::add)
         return Triple(db, app, Backups(db.backup(), app, trims, queue, "test", now = { 1L }))

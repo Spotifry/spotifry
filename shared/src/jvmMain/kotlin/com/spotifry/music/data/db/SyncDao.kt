@@ -34,9 +34,6 @@ class SyncRead(
     val cleared: SyncClearedRow?, val uids: List<SyncPlaylistRow>, val copy: Items, val localBefore: Map<String, Int>, val first: Boolean,
 )
 
-/** The sync_todo row that says the settings files still need their stamp. */
-internal const val FIRST_SYNC = """{"first":true}"""
-
 /** The library as sync items, and what changed since the last sync. Room doesn't know the sync_ tables ([AppDatabase.SYNC_TABLES]). */
 @Dao
 abstract class SyncDao(private val db: AppDatabase) {
@@ -121,13 +118,18 @@ abstract class SyncDao(private val db: AppDatabase) {
         dropTodo()
     }
 
-    /** Forgets the last sync when a settings file lost its stamp. */
+    /** Makes a first sync when there is no shared copy or a settings file lost its stamp, and stamps both files for it. */
     suspend fun changes(outside: SyncOutside): SyncChanges = withContext(Dispatchers.IO) {
         // its settings aren't written yet, so they would look like fresh edits
         check(todo().isEmpty()) { "the last sync isn't finished" }
-        val lost = !outside.stamped
+        // without a sync number there is no shared copy, whatever its table still holds
+        if (!outside.stamped || syncId() == null) {
+            // in this order, before reading: a crash in between never marks a damaged file as good, and a file lost later is noticed
+            startOver()
+            outside.stamp()
+        }
         val found = outside.read()
-        val r = read(lost, comparing = true)
+        val r = read()
         val d = differences(r.copy, listed(outside, found, r, outside::pictureHash), r.localBefore)
         val named = d.set.flatMapTo(HashSet()) { (k, v) -> songIds(k, v) }
         val songs = r.songs.filter { it.id in named }.map { Song(it.id, it.title, it.artist, it.durationSec, it.thumbnailUrl) }.filter(::hasSyncDetails)
@@ -145,9 +147,7 @@ abstract class SyncDao(private val db: AppDatabase) {
     }
 
     @Transaction
-    protected open suspend fun read(lost: Boolean = false, comparing: Boolean = false): SyncRead {
-        // without a sync number there is no shared copy, whatever its table still holds
-        if (lost || comparing && syncId() == null) startOver()
+    protected open suspend fun read(): SyncRead {
         val b = db.backup()
         return SyncRead(
             b.songs(), b.playlists(), b.playlistSongs(), b.history(), b.plays(), b.listens(), b.notes(), clearedRow(), playlistRows(),

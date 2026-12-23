@@ -356,6 +356,41 @@ class SyncApplyTest {
         }
     }
 
+    @Test fun a_picture_nobody_has_does_not_block() = runBlocking<Unit> {
+        for (crash in listOf(false, true)) {
+            load(emptyMap())
+            for (d in listOf(covers, logos, artistLogos)) d.listFiles()!!.forEach { it.delete() }
+            val id = playlist(A)
+            File(covers, "c.jpg").writeBytes(JPEG); db.playlists().setCover(id, "c.jpg")
+            File(logos, "l.png").writeBytes(LOGO); db.playlists().setNameLogo(id, "l.png")
+            File(artistLogos, "a.png").writeBytes(ARTIST_LOGO); set { putString(Settings.ARTIST_NAMES, "x\town\tneon\ta.png\t1") }
+            restart(); synced()
+            val sent = library()
+            fun look(style: String, logo: String?) = item("artistName", "y", mapOf("show" to "own", "style" to style, "logoFile" to logo))
+            fun list(cover: String?) = mapOf(member(B, 1, UID2), item("order", UID2, listOf(B)), item("playlist", UID2, mapOf("name" to "New", "createdAt" to 7, "logoTint" to true, "cover" to cover, "nameLogo" to cover)))
+            // what everyone ends up with here, and what the desktop names
+            val here = sent.items.with("playlist", UID, "name", "N").with("artistName", "x", "style", "gothic") + look("bold", null) + list(null) + item("note", A, mapOf("text" to "n", "editedAt" to 1))
+            val want = here.with("playlist", UID, "cover", hash(JPEG + 1)).with("playlist", UID, "nameLogo", hash(LOGO + 1)).with("artistName", "x", "logoFile", hash(LOGO + 2)) + look("bold", hash(LOGO + 3)) + list(hash(JPEG + 4))
+            app.crash = crash
+            assertEquals(crash, runCatching { on.sync.apply(answer(sent, want), sent, emptyMap()) }.isFailure)
+            app.crash = false
+            restart(); on.sync.finishLeftovers()
+            assertEquals(here, library().items)
+            assertEquals(NOTHING, news())
+            for (k in here.keys) assertEquals("$k", here[k], copyOf(k))
+            assertEquals(3, pictureFiles())
+            // only the picture differs, one of two is there, and the listener picks another meanwhile
+            val again = library()
+            File(artistLogos, "b.png").writeBytes(LOGO); set { putString(Settings.ARTIST_NAMES, app.getString(Settings.ARTIST_NAMES, "")!!.replace("a.png", "b.png")) }
+            restart()
+            val more = again.items.with("playlist", UID, "cover", hash(JPEG + 1)).with("playlist", UID, "nameLogo", hash(LOGO + 1)).with("artistName", "x", "logoFile", hash(LOGO + 2))
+            on.sync.apply(answer(again, more), again, pictures(LOGO + 1))
+            assertEquals(again.items.with("playlist", UID, "nameLogo", hash(LOGO + 1)).with("artistName", "x", "logoFile", hash(LOGO)), library().items)
+            assertEquals(setOf(key("artistName", "x")) to emptySet<ItemKey>(), news().let { it.first.keys to it.second })
+            assertEquals(again.items[key("artistName", "x")], copyOf(key("artistName", "x")))
+        }
+    }
+
     @Test fun a_picture_already_here_is_copied() = runBlocking<Unit> {
         playlist()
         File(artistLogos, "a.png").writeBytes(LOGO)
@@ -432,7 +467,7 @@ class SyncApplyTest {
     @Test fun assigned_uids_are_kept_and_a_deleted_playlist_stays_deleted() = runBlocking<Unit> {
         val kept = dao.put(PlaylistEntity(name = "Kept", createdAt = 1)); db.playlists().addSong(kept, A); db.playlists().addSong(kept, "local:1")
         val deleted = dao.put(PlaylistEntity(name = "Deleted", createdAt = 2)); db.playlists().addSong(deleted, A)
-        val sent = library()
+        val sent = changes().library
         db.playlists().delete(deleted)
         val assign = mapOf("new:$kept" to UID, "new:$deleted" to UID2)
         val want = sent.items.mapKeys { final(it.key, assign) } + member(B, 5) + item("order", UID, listOf(B, A)) + member(B, 5, UID2) + item("order", UID2, listOf(B, A))
@@ -587,20 +622,6 @@ class SyncApplyTest {
         assertEquals(hash(ARTIST_LOGO), hash(artistLogos.listFiles()!!.single().readBytes()))
     }
 
-    @Test fun a_restore_before_a_first_sync_is_finished_leaves_no_stamp() = runBlocking<Unit> {
-        val sent = library()
-        app.crash = true
-        assertTrue(runCatching { on.sync.apply(answer(sent, outsideValues), sent, pictures(ARTIST_LOGO)) }.isFailure)
-        app.crash = false
-        val none = emptyList<Nothing>()
-        Backups(db.backup(), app, trims, on.waiting, "1").restore(BackupFile("1", 1, none, none, none, none, none, mapOf(Settings.NAME to "Restored"), emptyMap()))
-        restart(); on.sync.finishLeftovers()
-        assertFalse(app.contains(SYNC_STAMP) || trims.contains(SYNC_STAMP))
-        assertEquals("the rest of the record is still finished", "Restored" to "1,2", app.getString(Settings.NAME, null) to trims.getString(A, null))
-        val c = changes()
-        assertEquals(true to emptySet<ItemKey>(), c.first to c.gone)
-    }
-
     @Test fun leftovers_leave_a_newer_edit_alone() = runBlocking<Unit> {
         crashed()
         set { putString(Settings.NAME, "Mine") }; set(trims) { putString(A, "7,8") }
@@ -621,21 +642,30 @@ class SyncApplyTest {
         assertEquals(0, pictureFiles())
     }
 
-    @Test fun the_first_sync_stamps_both_files() = runBlocking<Unit> {
-        assertTrue(changes().first)
-        val stamped = ArrayList<Boolean>()
-        app.onSave = { if (SYNC_STAMP in it) stamped += Settings.NAME in it && Settings.RADIO_FAVOURITES in it && Settings.ARTISTS in it }
-        trims.onSave = { if (SYNC_STAMP in it) stamped += A in it }
-        val sent = library()
-        on.sync.apply(answer(sent, outsideValues), sent, pictures(ARTIST_LOGO))
-        assertEquals(listOf(true, true), stamped)
-        assertFalse(changes().first)
-        // later syncs and leftovers don't
+    @Test fun making_a_first_sync_stamps_both_files() = runBlocking<Unit> {
+        db.notes().put(SongNoteEntity(A, "n", 5)); synced()
+        // a crash before either stamp: the old state is gone already, so a damaged file never passes as a good one
+        for (crash in listOf(app, trims)) {
+            sql("UPDATE sync_state SET syncId = 's1'"); dao.agreed("s1", mapOf(item("trim", B, "1,2")), emptySet(), emptyMap(), emptyList())
+            for (p in listOf(app, trims)) set(p) { remove(SYNC_STAMP) }
+            crash.crash = true
+            assertTrue(runCatching { changes() }.isFailure)
+            crash.crash = false
+            assertEquals(0L, count("sync_copy"))
+        }
+        // what changes just after the stamps is still read
+        trims.onSave = { trims.onSave = {}; set(trims) { putString(A, "3,4") } }
+        val c = changes()
+        assertTrue(c.first && on.outside.stamped)
+        assertEquals("3,4", trims.getString(A, null))
+        assertEquals(setOf(key("note", A), key("trim", A)), c.set.keys)
+        // applying and leftovers never do
         for (crash in listOf(false, true)) {
             val now = library()
-            set { remove(SYNC_STAMP) }; set(trims) { remove(SYNC_STAMP) }
+            for (p in listOf(app, trims)) set(p) { remove(SYNC_STAMP) }
+            sql("UPDATE sync_state SET syncId = NULL")
             app.crash = crash
-            runCatching { on.sync.apply(answer(now, outsideValues + item("trim", B, "$crash")), now, emptyMap()) }
+            runCatching { on.sync.apply(answer(now, outsideValues + item("trim", B, "$crash")), now, pictures(ARTIST_LOGO)) }
             app.crash = false
             on.sync.finishLeftovers()
             assertEquals("$crash", trims.getString(B, null))
@@ -643,9 +673,31 @@ class SyncApplyTest {
         }
     }
 
-    @Test fun a_first_sync_with_nothing_to_write_stamps_too() = runBlocking<Unit> {
-        on.sync.apply(reply(emptyList()), library(), emptyMap())
-        assertTrue(on.outside.stamped)
+    @Test fun a_file_lost_after_the_first_message_starts_over() = runBlocking<Unit> {
+        val none = emptyList<Nothing>()
+        val losses = mapOf<String, suspend () -> Unit>(
+            "settings" to { set { clear() } }, "trims" to { set(trims) { clear() } },
+            "restore" to { Backups(db.backup(), app, trims, on.waiting, "1").restore(BackupFile("1", 1, none, none, none, none, none, mapOf(Settings.NAME to "Restored"), emptyMap())) },
+        )
+        for ((name, lose) in losses) for (crash in listOf(false, true)) {
+            load(outsideValues.filterKeys { it.kind !in setOf("saved", "artistName") })
+            for (p in listOf(app, trims)) set(p) { remove(SYNC_STAMP) }
+            val c = changes()
+            assertTrue(name, c.first)
+            val reply = answer(c.library, c.library.items + item("note", A, mapOf("text" to "n", "editedAt" to 1)) + item("trim", B, "5,6"))
+            if (crash) { trims.crash = true; assertTrue(runCatching { on.sync.apply(reply, c.library, emptyMap()) }.isFailure); trims.crash = false }
+            lose()
+            restart()
+            if (crash) on.sync.finishLeftovers() else on.sync.apply(reply, c.library, emptyMap())
+            val next = changes()
+            assertEquals("$name $crash", true to emptySet<ItemKey>(), next.first to next.gone)
+            assertTrue(key("note", A) in next.set && key("trim", B) in next.set)
+        }
+    }
+
+    @Test fun a_first_sync_with_nothing_to_write_is_not_repeated() = runBlocking<Unit> {
+        val c = changes()
+        on.sync.apply(reply(emptyList()), c.library, emptyMap())
         assertFalse(changes().first)
     }
 
@@ -838,7 +890,6 @@ class SyncApplyTest {
         refused(covered(JPEG), mapOf(hash(JPEG) to LOGO.toByteString()))
         refused(covered(LOGO), pictures(LOGO))
         refused(covered(JPEG, "nameLogo"), pictures(JPEG))
-        refused(covered(JPEG)) // never fetched
         refused(reply(listOf(good)), mapOf(hash(JPEG) to LOGO.toByteString()))
     }
 
@@ -857,6 +908,16 @@ class SyncApplyTest {
         on.sync.apply(answer(sent, mapOf(artist("a\tb", "A\tB"), item("artistName", "a\nb", mapOf("style" to "")), artist("other", "Name"), artist("ok", "Ok"))), sent, emptyMap())
         assertEquals(setOf(key("artist", "ok")), library().items.keys)
         assertEquals(NOTHING, news())
+    }
+
+    @Test fun an_artist_under_another_key_is_not_stored() = runBlocking<Unit> {
+        fun artist(k: String, name: String) = item("artist", k, mapOf("name" to name, "url" to "u"))
+        load(mapOf(artist("x", "X"))); synced()
+        val sent = library()
+        on.sync.apply(answer(sent, mapOf(artist("x", "Other"), artist("Y", "Y"), artist("z", "Z"))), sent, emptyMap())
+        assertEquals(sent.items + artist("z", "Z"), library().items)
+        assertEquals(NOTHING, news())
+        assertEquals(sent.items[key("artist", "x")] to null, copyOf(key("artist", "x")) to copyOf(key("artist", "Y")))
     }
 
     @Test fun unknown_uid_creates_the_playlist() = runBlocking<Unit> {
