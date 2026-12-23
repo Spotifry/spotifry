@@ -1,6 +1,7 @@
 package com.spotifry.music.ui.playlists
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.spotifry.music.data.db.AppDatabase
@@ -10,8 +11,10 @@ import com.spotifry.music.data.testSong
 import com.spotifry.music.player.SongPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -34,15 +37,21 @@ private class NoopPlayer : SongPlayer { override fun playList(songs: List<Song>,
 class PlaylistsTest {
     private lateinit var db: AppDatabase
     private lateinit var vm: PlaylistsViewModel
+    private val made = ArrayList<PlaylistsViewModel>()
 
     @Before fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java).allowMainThreadQueries().build()
-        vm = PlaylistsViewModel(db.playlists(), db.songs(), NoopPlayer(), coverFiles = com.spotifry.music.data.PlaylistCovers(coverDir))
+        vm = PlaylistsViewModel(db.playlists(), db.songs(), NoopPlayer(), coverFiles = com.spotifry.music.data.PlaylistCovers(coverDir)).also { made += it }
     }
     private val coverDir = java.io.File.createTempFile("covers", "").let { it.delete(); it.mkdirs(); it }
     private fun picture() = android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888)
-    @After fun tearDown() { Dispatchers.resetMain(); db.close() }
+    @After fun tearDown() {
+        // work still running would use the main thread while it is reset
+        runBlocking { made.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() } }
+        Dispatchers.resetMain()
+        db.close()
+    }
 
     private suspend fun <T> StateFlow<T>.await(p: (T) -> Boolean): T = withContext(Dispatchers.Default) { withTimeout(5_000) { first(p) } }
 
@@ -56,7 +65,7 @@ class PlaylistsTest {
     @Test fun playAllStartsAtTheTopInThePlaylistsOwnOrder() = runBlocking<Unit> {
         var got: Triple<List<String>, Int, String?>? = null
         val player = object : SongPlayer { override fun playList(songs: List<Song>, startIndex: Int, from: String?) { got = Triple(songs.map { it.id }, startIndex, from) } }
-        val v = PlaylistsViewModel(db.playlists(), db.songs(), player)
+        val v = PlaylistsViewModel(db.playlists(), db.songs(), player).also { made += it }
         v.create("Mix")
         val p = v.playlists.await { it.isNotEmpty() }.single()
         v.addSong(p.id, testSong.copy(id = "a")); v.addSong(p.id, testSong.copy(id = "b"))

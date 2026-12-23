@@ -445,7 +445,7 @@ class Settings(private val prefs: Prefs) {
 
     /**
      * Changes that sync brought, already checked against what is here: stored as received and shown at once, so the next edit
-     * keeps them. Main thread only, where the screens edit too. [logos]: the file of each new artist logo. [stamp] marks the file as synced.
+     * keeps them. Main thread only, where the screens edit too. [logos]: the file of each new artist logo.
      */
     fun applySynced(ops: List<SyncOp>, logos: Map<ItemKey, String> = emptyMap()) {
         val e = prefs.edit()
