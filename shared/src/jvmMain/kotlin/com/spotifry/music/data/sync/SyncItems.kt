@@ -50,8 +50,11 @@ private fun fits(value: Any?, max: Int = MAX_TEXT): Boolean = when (value) {
 /** False for `local:` ids too: those never sync. */
 internal fun isSyncId(id: String) = isPathSafeId(id) && fits(id)
 
-/** The receiver refuses the whole message over one song it can't take. */
-internal fun fitsSync(s: Song) = fits(listOf(s.title, s.artist, s.thumbnailUrl))
+/** Stored for a song id that arrived without details; real details replace it later. */
+internal fun isPlaceholder(s: Song) = s.title == s.id && s.artist.isEmpty() && s.durationSec == 0L && s.thumbnailUrl == null
+
+/** Only details worth sending: the receiver copes with an id that has none. */
+internal fun hasSyncDetails(s: Song) = !isPlaceholder(s) && fits(listOf(s.title, s.artist, s.thumbnailUrl))
 
 /** The library as items. [localCounts]: playlist uid to the number of `local:` songs in it. */
 class SyncLibrary(
@@ -71,10 +74,13 @@ class SyncChanges(val set: Items, val gone: Set<ItemKey>, val keep: Set<String>,
 
 /** Without [SyncChanges.songs] and [SyncChanges.first], which only the database knows. */
 fun differences(copy: Items, now: SyncLibrary, localBefore: Map<String, Int>): SyncChanges {
-    val cleared = now.items[CLEARED].let { it != null && it != copy[CLEARED] }
+    // the two devices may hold another time for the same clear
+    fun clearId(items: Items) = items[CLEARED]?.let { JSONObject(it).getString("id") }
+    val cleared = clearId(now.items).let { it != null && it != clearId(copy) }
     val set = now.items.filter { (k, v) ->
         when (k.kind) {
             "saved" -> k !in copy // each device stamps its own download time
+            CLEARED.kind -> cleared
             in LISTENING -> cleared || copy[k] != v // after a clear, one that isn't listed counts as gone
             else -> copy[k] != v
         }
@@ -82,10 +88,7 @@ fun differences(copy: Items, now: SyncLibrary, localBefore: Map<String, Int>): S
     val gone = copy.keys.filterTo(HashSet()) {
         it.kind != "saved" && it.kind !in LISTENING && it != CLEARED && it !in now.items && !now.leavesOut(it) && it.kind !in now.unread
     }
-    // a playlist left out before it ever synced means nothing to the desktop
-    val keep = now.localCounts.filter { (uid, n) ->
-        n > (localBefore[uid] ?: 0) && !(uid.startsWith(NEW_PLAYLIST) && ItemKey("playlist", uid) in now.leftOut)
-    }.keys
+    val keep = now.localCounts.filter { (uid, n) -> n > (localBefore[uid] ?: 0) && !uid.startsWith(NEW_PLAYLIST) }.keys
     return SyncChanges(set, gone, keep, emptyList(), false)
 }
 

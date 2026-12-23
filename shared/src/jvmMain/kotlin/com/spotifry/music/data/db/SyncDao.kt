@@ -14,7 +14,7 @@ import com.spotifry.music.data.sync.SyncChanges
 import com.spotifry.music.data.sync.SyncLibrary
 import com.spotifry.music.data.sync.SyncOutside
 import com.spotifry.music.data.sync.differences
-import com.spotifry.music.data.sync.fitsSync
+import com.spotifry.music.data.sync.hasSyncDetails
 import com.spotifry.music.data.sync.isSyncId
 import com.spotifry.music.data.sync.songIds
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +57,7 @@ abstract class SyncDao(private val db: AppDatabase) {
         val r = read(startOver)
         val d = differences(r.copy, listed(outside, found, r), r.localBefore)
         val named = d.set.flatMapTo(HashSet()) { (k, v) -> songIds(k, v) }
-        val songs = r.songs.filter { it.id in named }.map { Song(it.id, it.title, it.artist, it.durationSec, it.thumbnailUrl) }.filter(::fitsSync)
+        val songs = r.songs.filter { it.id in named }.map { Song(it.id, it.title, it.artist, it.durationSec, it.thumbnailUrl) }.filter(::hasSyncDetails)
         SyncChanges(d.set, d.gone, d.keep, songs, r.first)
     }
 

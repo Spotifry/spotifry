@@ -174,6 +174,26 @@ class SyncItemsTest {
         assertEquals(setOf(UID), keep(0, 1))
         assertEquals(emptySet<String>(), keep(1, 1))
         assertEquals(emptySet<String>(), keep(1, 0))
+        // the desktop doesn't know a playlist without a uid, and gets it whole in set
+        assertEquals(emptySet<String>(), differences(emptyMap(), SyncLibrary(mapOf(item("playlist", "new:3", "P")), mapOf("new:3" to 1)), emptyMap()).keep)
+    }
+
+    @Test fun cleared_is_compared_by_id() {
+        val listening = listOf("play", "listen", "history").associate { item(it, "1", 1) }
+        fun marker(id: String, at: Int) = item("cleared", "listening", mapOf("id" to id, "at" to at))
+        fun set(now: Pair<ItemKey, String>) = differences(listening + marker("a", 5), SyncLibrary(listening + now, emptyMap()), emptyMap()).set
+        assertEquals(emptyMap<ItemKey, String>(), set(marker("a", 9)))
+        assertEquals(listening + marker("b", 5), set(marker("b", 5)))
+    }
+
+    @Test fun a_placeholder_is_not_sent_as_details() = runBlocking<Unit> {
+        val real = Song(B, B, "", 200, null) // only the length is known: still details
+        db.songs().upsert(Song(A, A, "", 0, null).toEntity())
+        db.songs().upsert(real.toEntity())
+        listOf(A, B).forEach { db.plays().count(it, 1) }
+        val c = changes()
+        assertEquals(setOf(key("play", A), key("play", B)), c.set.keys)
+        assertEquals(listOf(real), c.songs)
     }
 
     @Test fun missing_picture_file_is_not_a_removal() = runBlocking<Unit> {
