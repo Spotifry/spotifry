@@ -140,6 +140,7 @@ class SyncSettingsTest {
             Triple(SyncStatus.WaitingForDesktop, "Waiting for your computer", null),
             Triple(SyncStatus.NoWifi, "No Wi-Fi", null),
             Triple(SyncStatus.CantConnect, "Can't connect", "Try again"),
+            Triple(SyncStatus.NotFinished, "Sync didn't finish", "Try again"),
             Triple(SyncStatus.UpdateNeeded(desktop = true), "Update Spotifry on your computer", "Try again"),
             Triple(SyncStatus.UpdateNeeded(desktop = false), "Update Spotifry on this phone", "Update"),
         )
@@ -179,6 +180,7 @@ class SyncSettingsTest {
         for ((v, line) in listOf(
             SyncView() to "With your computer", SyncView(SyncStatus.NotPaired) to "No computer paired",
             SyncView(SyncStatus.CantConnect, "pc", at) to "Can't reach your computer", SyncView(SyncStatus.Idle, "pc", at) to "Last synced today, ",
+            SyncView(SyncStatus.NotFinished, "pc", at) to "Sync didn't finish",
             SyncView(SyncStatus.Loading, "pc", at) to "Last synced today, ", SyncView(SyncStatus.Idle, "pc", at, SyncAnswer.Ask("t", 1, 1, 1)) to "Waiting for your answer",
         )) { view = v; compose.waitForIdle(); text(line).assertExists() }
     }
@@ -215,6 +217,18 @@ class SyncSettingsTest {
         assertEquals(listOf("t1 remove=true", "t2 remove=false"), done)
     }
 
+    @Test fun new_numbers_take_no_early_tap() {
+        open(paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3)))
+        ready()
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 60, 0, 3))
+        compose.waitForIdle()
+        compose.onNodeWithText("Remove here").performClick()
+        assertTrue(done.isEmpty())
+        ready()
+        compose.onNodeWithText("Remove here").performClick()
+        assertEquals(listOf("t1 remove=true"), done)
+    }
+
     @Test fun a_closed_question_can_be_opened_again() {
         open(paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3)))
         ready()
@@ -226,6 +240,39 @@ class SyncSettingsTest {
         assertTrue(done.isEmpty())
         click("Choose")
         compose.onNodeWithText("Remove here").assertExists()
+    }
+
+    @Test fun question_shows_on_any_page() {
+        var onSyncPage by mutableStateOf(false)
+        view = paired(SyncStatus.Idle)
+        compose.setContent { MusicTheme { SyncQuestion(view, onSyncPage, actions.answer) } }
+        fun shows(yes: Boolean) = compose.waitForIdle().also { compose.onNodeWithText("Remove here").run { if (yes) assertExists() else assertDoesNotExist() } }
+        shows(false)
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3))
+        shows(true)
+        compose.onNodeWithText("Remove here").performClick() // too early
+        ready()
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 60, 0, 3)) // the desktop put some back
+        shows(true)
+        compose.onNodeWithText("Remove here").performClick()
+        assertTrue(done.isEmpty())
+        ready()
+        compose.onNodeWithText("Remove here").performClick()
+        assertEquals(listOf("t1 remove=true"), done)
+        // closed: not again for the same question
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t2", 61, 2, 3))
+        shows(true); ready()
+        compose.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+        shows(false)
+        // the Sync page asks by itself, so leaving it doesn't ask twice
+        onSyncPage = true
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t3", 61, 2, 3))
+        shows(false)
+        onSyncPage = false
+        shows(false)
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t4", 61, 2, 3))
+        shows(true)
+        assertEquals(1, done.size)
     }
 
     @Test fun backup_is_offered_before_scanning() {

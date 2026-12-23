@@ -133,6 +133,9 @@ class SyncFailed(val code: Int) : IOException("the desktop answered $code")
 /** The two apps speak different versions; [desktop] tells which one is the older. */
 class UpdateNeeded(val desktop: Boolean) : IOException("the ${if (desktop) "desktop" else "phone"} app is too old to sync")
 
+/** The answer is over the format's limit, so nothing was applied. */
+class AnswerTooBig : IOException("the answer is too big")
+
 /** [changed]: the desktop has news. */
 class Hello(val syncId: String?, val changed: Boolean)
 
@@ -253,7 +256,7 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
                 if (r.code != 200 && r.code != 426) throw SyncFailed(r.code)
                 val source = r.body!!.source()
                 // counted as it is read: an announced length can be wrong or missing
-                if (source.request(limit + 1)) throw IOException("the answer is too big")
+                if (source.request(limit + 1)) throw AnswerTooBig()
                 val bytes = source.readByteString()
                 if (r.code == 426) {
                     try { readAnswer(bytes.utf8()) { checkVersion(it.getInt("v")) } } catch (e: BadReply) { /* it doesn't say which */ }
@@ -263,7 +266,7 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
             } } }
         } catch (e: IOException) {
             // only the kind of failure: the message and the cause can name the address or quote the answer
-            throw if (e is SyncFailed || e is UpdateNeeded) e else IOException("talking to the desktop failed: ${e.javaClass.simpleName}")
+            throw if (e is SyncFailed || e is UpdateNeeded || e is AnswerTooBig) e else IOException("talking to the desktop failed: ${e.javaClass.simpleName}")
         }
     }
 }

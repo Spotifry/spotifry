@@ -1124,6 +1124,14 @@ class SyncApplyTest {
         assertEquals(NOTHING, news())
     }
 
+    @Test fun the_ops_fill_in_the_copy() {
+        fun op(key: String, new: String) = """{"kind":"trim","key":"$key","old":null,"new":$new}"""
+        val r = parseReply("""{"state":"apply","syncId":"s2","ops":[${op(A, "\"1,2\"")},${op(B, "\"3,4\"")},${op(C, "\"5,6\"")},${op(D, "null")}],
+            "copy":{"set":[{"kind":"trim","key":"$B","value":"7,8"}],"gone":[{"kind":"trim","key":"$C"}]},"assign":{},"songs":[],"want":[]}""")
+        assertEquals(mapOf(item("trim", A, "1,2"), item("trim", B, "7,8")), r.copySet)
+        assertEquals(setOf(key("trim", C)), r.copyGone)
+    }
+
     @Test fun a_first_sync_ignores_old_leftovers() = runBlocking<Unit> {
         db.notes().put(SongNoteEntity(A, "n", 5)); playlist(A); dao.clearListening("a".repeat(32), 1)
         synced()

@@ -105,11 +105,15 @@ internal fun readReply(o: JSONObject): SyncReply {
     fun key(o: JSONObject) = ItemKey(text(o, "kind"), text(o, "key")).also { need(goodKey(it), "key") }
     fun value(k: ItemKey, v: Any?) = if (v == null || v == JSONObject.NULL) null else { need(goodValue(k, v), "value"); canonical(v) }
     val copy = o.getJSONObject("copy")
+    val ops = objects(o.getJSONArray("ops")).map { op -> key(op).let { SyncOp(it, value(it, op.opt("old")), value(it, op.opt("new"))) } }
+    val gone = objects(copy.getJSONArray("gone")).mapTo(HashSet(), ::key)
+    // a copy row equal to its op's new value isn't sent twice, so the ops fill those in
+    val set = HashMap<ItemKey, String>()
+    for (op in ops) if (op.new != null && op.item !in gone) set[op.item] = op.new
+    for (i in objects(copy.getJSONArray("set"))) key(i).let { set[it] = value(it, i.opt("value")) ?: throw BadReply("bad value in the answer") }
     return SyncReply(
         text(o, "syncId").also { need(it.isNotEmpty() && fits(it), "syncId") },
-        objects(o.getJSONArray("ops")).map { op -> key(op).let { SyncOp(it, value(it, op.opt("old")), value(it, op.opt("new"))) } },
-        objects(copy.getJSONArray("set")).associate { i -> key(i).let { it to (value(it, i.opt("value")) ?: throw BadReply("bad value in the answer")) } },
-        objects(copy.getJSONArray("gone")).mapTo(HashSet(), ::key),
+        ops, set, gone,
         o.getJSONObject("assign").fields().map { (new, uid) -> need(NEW_ID.matches(new) && uid is String && UID.matches(uid), "uid"); new to uid as String }.toMap(),
         objects(o.getJSONArray("songs")).map { s ->
             val thumb = s.opt("thumbnailUrl").takeIf { it != JSONObject.NULL }

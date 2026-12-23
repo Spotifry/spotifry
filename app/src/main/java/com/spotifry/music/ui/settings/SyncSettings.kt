@@ -64,6 +64,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -278,7 +279,7 @@ internal fun SyncPage(
         val desktop = view.desktop ?: "your computer"
         val new = newAddOns.firstOrNull()
         val unpair = unpairing && view.desktop != null
-        val open: Any? = if (unpair) Unit else if (question != null) token.takeIf { choosing } else new?.base
+        val open: Any? = if (unpair) Unit else if (question != null) question.takeIf { choosing } else new?.base
         var ready by remember(open) { mutableStateOf(false) }
         LaunchedEffect(open) { delay(NO_TAP_MS); ready = true }
         fun tap(act: () -> Unit) { if (ready) act() }
@@ -288,6 +289,19 @@ internal fun SyncPage(
             new != null -> AddOnDialog(new, desktop, { tap { actions.turnOn(new) } }) { tap { actions.keepOff(new) } }
         }
     }
+}
+
+/** The removal question over any other page. Once closed, or seen on the Sync page, it waits there and on the Settings row. */
+@Composable
+internal fun SyncQuestion(view: SyncView, onSyncPage: Boolean, onAnswer: (String, Boolean) -> Unit) {
+    var closed by rememberSaveable { mutableStateOf<String?>(null) }
+    val question = view.asking ?: return
+    if (onSyncPage) closed = question.token
+    if (question.token == closed) return
+    // new numbers start the wait again, also under the same token, so a tap meant for the old ones does nothing
+    var ready by remember(question) { mutableStateOf(false) }
+    LaunchedEffect(question) { delay(NO_TAP_MS); ready = true }
+    RemovalDialog(question, view.desktop ?: "your computer", { if (ready) onAnswer(question.token, it) }) { if (ready) closed = question.token }
 }
 
 private fun Context.mayUseCamera() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -302,6 +316,7 @@ internal fun SyncRow(view: SyncView, onClick: () -> Unit) {
         SyncStatus.WaitingForDesktop -> "Waiting for your computer"
         SyncStatus.NoWifi -> "No Wi-Fi"
         SyncStatus.CantConnect -> "Can't reach your computer"
+        SyncStatus.NotFinished -> "Sync didn't finish"
         is SyncStatus.UpdateNeeded -> updateTitle(s.desktop)
     }
     NavRow(Icons.Sync, "Sync", line, onClick)
@@ -331,6 +346,7 @@ private fun statusCard(view: SyncView, actions: SyncActions, onChoose: () -> Uni
         SyncStatus.WaitingForDesktop -> Card(Icons.Clock, Tone.BUSY, "Waiting for your computer", "Spotifry there is asking whether to remove or keep some things. Nothing syncs until you choose there.")
         SyncStatus.NoWifi -> Card(Icons.None, Tone.OFF, "No Wi-Fi", "Connect this phone to the same Wi-Fi as your computer. Sync then starts by itself.")
         SyncStatus.CantConnect -> Card(Icons.Close, Tone.BAD, "Can't connect", "$UNREACHABLE If that doesn't help, pair again.", buttons = listOf(CardButton("Try again", true, onClick = actions.syncNow), CardButton("Pair again", onClick = onPairAgain)))
+        SyncStatus.NotFinished -> Card(Icons.Close, Tone.BAD, "Sync didn't finish", "Something went wrong on the way. Spotifry tries again by itself while it is open.", buttons = listOf(CardButton("Try again", true, onClick = actions.syncNow)))
         is SyncStatus.UpdateNeeded -> updateCard(s.desktop, listOf(CardButton("Try again", onClick = actions.syncNow)), actions)
     }
 }

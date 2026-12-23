@@ -11,6 +11,7 @@ import com.spotifry.music.data.RadioFavourites
 import com.spotifry.music.data.RestoreQueue
 import com.spotifry.music.data.Settings
 import com.spotifry.music.data.db.AppDatabase
+import com.spotifry.music.data.sync.AnswerTooBig
 import com.spotifry.music.data.sync.Hello
 import com.spotifry.music.data.sync.PairCode
 import com.spotifry.music.data.sync.PairState
@@ -94,6 +95,8 @@ sealed interface SyncStatus {
     data object WaitingForDesktop : SyncStatus
     data object NoWifi : SyncStatus
     data object CantConnect : SyncStatus
+    /** It failed for another reason than reaching the desktop. */
+    data object NotFinished : SyncStatus
     /** [desktop]: the desktop app is the old one, otherwise this one. */
     data class UpdateNeeded(val desktop: Boolean) : SyncStatus
 }
@@ -171,6 +174,8 @@ class SyncRunner(
     @Volatile private var answer: Pair<String, Boolean>? = null
     /** Held while [answer] and the question shown change together. */
     private val asked = Any()
+    /** True while looking for the desktop. */
+    @Volatile private var reaching = false
     /** Links of the add-ons sync brought. */
     @Volatile private var arrived = emptySet<String>()
 
@@ -253,14 +258,15 @@ class SyncRunner(
     private fun failed(e: Throwable): Next {
         logBug(e)
         if (e !is UpdateNeeded && network.value == null) return Next.NO_WIFI
-        status(if (e is UpdateNeeded) SyncStatus.UpdateNeeded(e.desktop) else SyncStatus.CantConnect)
+        status(if (e is UpdateNeeded) SyncStatus.UpdateNeeded(e.desktop) else if (reaching) SyncStatus.CantConnect else SyncStatus.NotFinished)
         return Next.FAILED
     }
 
     /** Only the kind: the error log is pasted into public bug reports. */
-    private fun logBug(e: Throwable) { if (e !is IOException) Log.w("sync", e.javaClass.name) }
+    private fun logBug(e: Throwable) { if (e !is IOException || e is AnswerTooBig) Log.w("sync", e.javaClass.name) }
 
     private suspend fun attempt(all: Boolean): Next {
+        reaching = false
         applier.finishLeftovers()
         val row = dao.pair()
         val key = row?.let { keys.get() }
@@ -271,7 +277,9 @@ class SyncRunner(
         val changes = if (!all && touched.get()) read().takeIf { it.first || it.set.isNotEmpty() || it.gone.isNotEmpty() || it.keep.isNotEmpty() } else null
         if (all || changes != null) status(SyncStatus.Syncing)
         SyncClient(key, desktop, wifi.sockets, port).use { client ->
+            reaching = true
             val hello = greet(client, wifi, row.address)
+            reaching = false
             if (all || changes != null || hello.changed) {
                 status(SyncStatus.Syncing)
                 exchange(client, changes ?: read())?.let { return it }

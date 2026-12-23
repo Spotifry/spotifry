@@ -227,6 +227,16 @@ class SyncClientTest {
         answer(""); c.done("s2"); same("""{"syncId":"s2"}""", sent("POST /v1/done"))
     }
 
+    @Test fun an_answer_over_the_limit_is_named() = runBlocking<Unit> {
+        start()
+        val c = client()
+        answer(HELLO); c.hello(HOST)
+        fun big(size: Int) = server.enqueue(MockResponse().setBody(Buffer().writeUtf8("""{"state":"same"}""").write(ByteArray(size - 16) { ' '.code.toByte() })))
+        val changes = SyncChanges(emptyMap(), emptySet(), emptySet(), emptyList(), true, SyncLibrary(emptyMap(), emptyMap()))
+        big(32 * 1024 * 1024); assertEquals(SyncAnswer.Same, c.sync(null, changes))
+        big(32 * 1024 * 1024 + 1); assertTrue(failure { c.sync(null, changes) } is AnswerTooBig)
+    }
+
     @Test fun pairing_talks_to_the_desktop() = runBlocking<Unit> {
         start()
         val c = client()
@@ -300,6 +310,8 @@ class SyncClientTest {
         List(3) { async(Dispatchers.IO) { c.sync("s1", changes) } }.awaitAll()
         assertEquals(4, server.requestCount)
         assertEquals("a connection was opened before the last one closed", 1, sockets.most)
+        // none is kept, so one the desktop closed while the phone was applying is never used for `done`
+        assertEquals(listOf(0, 0, 0), List(3) { next().sequenceNumber })
         // also after an answer that isn't read to its end
         answer("x".repeat(100_000), 500); answer("""{"state":"same"}""")
         failure { c.sync("s1", changes) }; c.sync("s1", changes)

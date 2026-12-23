@@ -268,7 +268,7 @@ class SyncRunnerTest {
             d.instead = { if (steps++ == cut) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) else null }
             p.open()
             if (cut != null) {
-                until("the cut") { p.status == SyncStatus.CantConnect }
+                until("the cut") { p.status == if (cut == 0) SyncStatus.CantConnect else SyncStatus.NotFinished }
                 assertEquals(cut + 1, d.log.size)
                 p.runner.syncNow()
             }
@@ -299,7 +299,7 @@ class SyncRunnerTest {
         // a desktop that never stops asking
         d.plan = { RESTART }
         p.runner.syncNow()
-        until("it gives up") { p.status == SyncStatus.CantConnect }
+        until("it gives up") { p.status == SyncStatus.NotFinished }
         assertEquals(5, d.syncs)
     }
 
@@ -329,7 +329,7 @@ class SyncRunnerTest {
             other.plan = { answer }
             other.instead = { if (it.startsWith("GET picture")) failing(code) else null }
             q.open()
-            until("failed") { q.status == SyncStatus.CantConnect }
+            until("failed") { q.status == SyncStatus.NotFinished }
             assertEquals(emptySet<String>(), q.library())
             assertFalse("POST done" in other.log)
         }
@@ -362,7 +362,7 @@ class SyncRunnerTest {
         other.plan = { answer }
         other.instead = { if (it.startsWith("PUT")) failing(404) else null }
         q.open()
-        until("failed") { q.status == SyncStatus.CantConnect }
+        until("failed") { q.status == SyncStatus.NotFinished }
         assertEquals(3, other.log.size)
     }
 
@@ -558,7 +558,7 @@ class SyncRunnerTest {
             d.plan = { plan(op("playlist", UID, playlist("One", hash(COVER))), op("playlist", "2".repeat(32), playlist("Two", hash(OWN_COVER)))) }
             p.short = step
             p.open()
-            until("failed at $step") { p.status == SyncStatus.CantConnect }
+            until("failed at $step") { p.status == SyncStatus.NotFinished }
             assertFalse(step, p.lock.isLocked)
             assertEquals(step, emptyList<String>(), p.playlists().map { it.name })
             assertEquals(step, emptyList<String>(), p.covers.list()!!.toList())
@@ -830,7 +830,7 @@ class SyncRunnerTest {
         val d = Desktop(); val p = Phone(d)
         p.keys.broken = true
         p.open()
-        until("failed") { p.status == SyncStatus.CantConnect }
+        until("failed") { p.status == SyncStatus.NotFinished }
         assertNotNull(p.row())
         p.keys.broken = false
         pass(60_100)

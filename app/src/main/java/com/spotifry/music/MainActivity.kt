@@ -865,6 +865,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                 }
             }, { newFor = song }) { addTo = null }
         }
+        com.spotifry.music.ui.settings.SyncQuestion(c.sync.view.collectAsStateWithLifecycle().value, route == Routes.SETTINGS_SYNC, c.sync::answer)
         bulkAsk?.let { (songs, export, onStarted) ->
             val toSave = com.spotifry.music.data.plan(songs, home.savedIds.value).toSave
             com.spotifry.music.ui.LosslessWarning(
