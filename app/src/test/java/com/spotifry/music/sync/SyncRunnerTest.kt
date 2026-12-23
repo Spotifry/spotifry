@@ -303,6 +303,20 @@ class SyncRunnerTest {
         assertEquals(5, d.syncs)
     }
 
+    @Test fun same_saves_the_local_songs_as_they_were_read() {
+        val d = Desktop(); val p = Phone(d)
+        val id = runBlocking { p.db.playlists().create("Mine") }
+        d.plan = { plan(assign = """{"new:$id":"$UID"}""") }
+        p.settled()
+        runBlocking { p.db.playlists().addSong(id, "local:1") }
+        d.plan = { if (d.syncs == 2) runBlocking { p.db.playlists().addSong(id, "local:2") }; SAME } // one more while it is asked
+        repeat(3) { i ->
+            p.runner.syncNow()
+            until("sync ${i + 2}") { d.syncs == i + 2 && p.status == SyncStatus.Idle }
+        }
+        assertEquals(listOf(1, 1, 0), (1..3).map { d.asked[it].getJSONArray("keep").length() })
+    }
+
     @Test fun a_picture_the_desktop_lacks_is_skipped() {
         val answer = plan(op("note", "a", """{"text":"hi","editedAt":1}"""), op("playlist", UID, playlist("Theirs", hash(COVER))))
         val d = Desktop(); val p = Phone(d)

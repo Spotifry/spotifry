@@ -300,7 +300,7 @@ private fun message(syncId: String?, c: SyncChanges, answer: Pair<String, Boolea
     list("gone", c.gone) { "{${name(it)}}" }
     list("keep", c.keep, JSONObject::quote)
     list("songs", c.songs) { s ->
-        JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("durationSec", s.durationSec).put("thumbnailUrl", s.thumbnailUrl ?: JSONObject.NULL).toString()
+        JSONObject().put("id", s.id).put("title", s.title).put("artist", s.artist).put("durationSec", syncSeconds(s.durationSec)).put("thumbnailUrl", s.thumbnailUrl ?: JSONObject.NULL).toString()
     }
     if (answer != null) out.writeUtf8(",\"answer\":{\"token\":${JSONObject.quote(answer.first)},\"remove\":${answer.second}}")
     return out.writeUtf8("}").readByteString()

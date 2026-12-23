@@ -208,6 +208,9 @@ class SyncClientTest {
 
         answer("""{"state":"same"}"""); assertEquals(SyncAnswer.Same, c.sync("s1", changes))
         same("""{$body,"syncId":"s1"}""", sent("POST /v1/sync"))
+        answer("""{"state":"same"}""")
+        c.sync("s1", SyncChanges(emptyMap(), emptySet(), emptySet(), listOf(-5L, 4_294_967_295, 4_294_967_296).map { Song("aaaaaaaaaaa", "T", "A", it, null) }, false, changes.library))
+        assertEquals(listOf(0L, 4_294_967_295, 0L), JSONObject(sent("POST /v1/sync")).getJSONArray("songs").let { a -> List(a.length()) { a.getJSONObject(it).getLong("durationSec") } })
         answer("""{"state":"restart"}"""); assertEquals(SyncAnswer.Restart, c.sync(null, changes))
         sent("POST /v1/sync").let { same("{$body}", it); assertTrue(JSONObject(it).isNull("syncId") && JSONObject(it).has("syncId")) }
         answer("""{"state":"waiting"}"""); assertEquals(SyncAnswer.Waiting, c.sync("s1", changes, "t" to false))

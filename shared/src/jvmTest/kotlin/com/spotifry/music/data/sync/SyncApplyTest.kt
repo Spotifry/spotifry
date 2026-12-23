@@ -1056,6 +1056,8 @@ class SyncApplyTest {
         refusedText("gone") { reply(listOf(good), gone = listOf(key("note", "../x"))) }
         refusedText("assign") { reply(listOf(good), assign = mapOf("3" to UID)) }
         for (s in listOf(Song("../x", "t", "a", 1, null), Song("local:1", "t", "a", 1, null), Song(A, "x".repeat(16 * 1024 + 1), "a", 1, null))) refusedText("song") { reply(listOf(good), songs = listOf(s)) }
+        fun read(seconds: Long) = reply(listOf(good), songs = listOf(Song(A, "t", "a", seconds, null))).songs.single().durationSec
+        assertEquals(listOf(0L, 4_294_967_295, 0L), listOf(-5L, 4_294_967_295, 4_294_967_296).map(::read))
         fun whole(ops: String = "[]", want: String = "[]") = """{"syncId":"s","ops":$ops,"copy":{"set":[],"gone":[]},"assign":{},"songs":[],"want":$want}"""
         parseReply(whole())
         for (text in listOf("", "[]", "{", "{}", whole(ops = "[{}]"), whole(ops = "[1]"), whole(want = """["x"]"""), whole().replace("\"s\"", "5"), "[".repeat(200_000))) refusedText("text") { parseReply(text) }

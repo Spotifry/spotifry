@@ -28,6 +28,8 @@ private const val MAX_TIME = 4_102_444_800_000
 private val TIME_FIELD = mapOf(
     "playlist" to "createdAt", "member" to "addedAt", "saved" to "savedAt", "note" to "editedAt", "play" to "lastPlayedAt", "history" to "playedAt", "cleared" to "at",
 )
+/** The numbers the other side takes only from 0 up. */
+private val COUNT_FIELD = mapOf("play" to "count", "listen" to "secondsHeard")
 internal fun isTime(v: Any?) = (v is Int || v is Long) && (v as Number).toLong() in 0..MAX_TIME
 /** True for a kind without a time. [field] reads the value. */
 internal fun timeFits(k: ItemKey, field: (String) -> Any?) = if (k.kind == "listen") isTime(k.key.toLongOrNull()) else TIME_FIELD[k.kind]?.let { isTime(field(it)) } ?: true
@@ -66,6 +68,9 @@ internal fun isSyncId(id: String) = isPathSafeId(id) && fits(id)
 
 /** Stored for a song id that arrived without details; real details replace it later. */
 internal fun isPlaceholder(s: Song) = s.title == s.id && s.artist.isEmpty() && s.durationSec == 0L && s.thumbnailUrl == null
+
+/** The desktop keeps a length in 32 bits; any other becomes unknown instead of refusing the message. */
+internal fun syncSeconds(s: Long) = if (s in 0..4_294_967_295) s else 0
 
 /** Only details worth sending: the receiver copes with an id that has none. */
 internal fun hasSyncDetails(s: Song) = !isPlaceholder(s) && fits(listOf(s.title, s.artist, s.thumbnailUrl))
@@ -130,7 +135,8 @@ internal class FoundItems {
     fun put(kind: String, key: String, value: Any?, song: String? = key.takeIf { kind in SONG_KEYED }) {
         val k = ItemKey(kind, key)
         if (k in items || k in leftOut) return
-        val fits = (song == null || isSyncId(song)) && fits(key) && fits(value, maxText(k)) && timeFits(k) { (value as Map<*, *>)[it] }
+        val fits = (song == null || isSyncId(song)) && fits(key) && fits(value, maxText(k)) && timeFits(k) { (value as Map<*, *>)[it] } &&
+            COUNT_FIELD[kind]?.let { (value as Map<*, *>)[it] as Int >= 0 } ?: true
         if (fits) items[k] = canonical(value) else leftOut += k
     }
 

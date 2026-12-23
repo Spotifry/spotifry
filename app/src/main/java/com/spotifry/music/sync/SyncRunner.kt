@@ -317,7 +317,7 @@ class SyncRunner(
                 _view.update { v -> v.copy(asking = ask.takeIf { answer == null }) }
             }
             when (reply) {
-                SyncAnswer.Same -> return null
+                SyncAnswer.Same -> { dao.same(changes.library.localCounts); return null }
                 SyncAnswer.Waiting -> { status(SyncStatus.WaitingForDesktop); return Next.WAITING }
                 is SyncAnswer.Ask -> { status(SyncStatus.Idle); return Next.STOPPED }
                 SyncAnswer.Restart -> {

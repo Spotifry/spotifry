@@ -115,7 +115,7 @@ internal fun readReply(o: JSONObject): SyncReply {
             val thumb = s.opt("thumbnailUrl").takeIf { it != JSONObject.NULL }
             val seconds = s.opt("durationSec")
             need(isSyncId(text(s, "id")) && seconds.isWhole() && thumb.isTextOrNull() && fits(s), "song")
-            Song(text(s, "id"), text(s, "title"), text(s, "artist"), (seconds as Number).toLong(), thumb as String?)
+            Song(text(s, "id"), text(s, "title"), text(s, "artist"), syncSeconds((seconds as Number).toLong()), thumb as String?)
         },
         o.getJSONArray("want").list().map { need(it is String && HASH.matches(it), "hash"); it as String },
     )

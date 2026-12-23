@@ -129,6 +129,13 @@ abstract class SyncDao(private val db: AppDatabase) {
         todo.forEach { addTodo(it) }
     }
 
+    /** Both devices hold the same: only the numbers of `local:` songs can be new. */
+    @Transaction
+    open suspend fun same(localCounts: Map<String, Int>) {
+        dropLocalCounts()
+        localCounts.forEach { (uid, n) -> if (!uid.startsWith(NEW_PLAYLIST)) putLocalCount(uid, n) }
+    }
+
     /** The [todo] rows are done. [notKept], with its old value, couldn't be stored here: the copy goes back to that, or the next sync would report an edit or a removal. */
     @Transaction
     open suspend fun finished(notKept: Map<ItemKey, String?>) {

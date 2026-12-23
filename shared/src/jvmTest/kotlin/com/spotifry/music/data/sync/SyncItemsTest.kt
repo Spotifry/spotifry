@@ -274,6 +274,12 @@ class SyncItemsTest {
         assertEquals(emptySet<ItemKey>(), c.gone)
     }
 
+    @Test fun a_damaged_count_is_left_out() = runBlocking<Unit> {
+        db.listens().insert(ListenEntity(1, A, -1)); db.listens().insert(ListenEntity(2, A, 0))
+        sql("INSERT INTO plays (songId, count, lastPlayedAt) VALUES (?, -5, 1), (?, 0, 1)", A, B)
+        assertEquals(setOf(key("listen", "2"), key("play", B)), changes().set.keys)
+    }
+
     @Test fun a_bad_playlist_is_left_out_whole() = runBlocking<Unit> {
         val id = db.playlists().create("x".repeat(16 * 1024 + 1))
         db.playlists().addSong(id, A)
