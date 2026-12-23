@@ -158,6 +158,7 @@ object Routes {
     const val SETTINGS_LOOK = "settings/look"
     const val SETTINGS_PHONE = "settings/phone"
     const val SETTINGS_LYRICS = "settings/lyrics"
+    const val SETTINGS_SYNC = "settings/sync"
     const val SETTINGS_HISTORY = "settings/history"
     const val SETTINGS_ABOUT = "settings/about"
     const val SETTINGS_ERRORLOG = "settings/errorlog"
@@ -580,7 +581,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                             val profile by profileVm.state.collectAsStateWithLifecycle()
                             SettingsScreen(settingsVm, { nav.popBackStack() }, inset, { nav.navigate(it) }, updates = c.updates, profile = profile,
                                 profilePhoto = com.spotifry.music.ui.profile.rememberProfilePicture(profilePictures, profile.photo),
-                                profileBanner = com.spotifry.music.ui.profile.rememberProfilePicture(profilePictures, profile.banner))
+                                profileBanner = com.spotifry.music.ui.profile.rememberProfilePicture(profilePictures, profile.banner), sync = c.sync.view.collectAsStateWithLifecycle().value)
                         }
                         composable(Routes.PROFILE_SHARE) {
                             val profile by profileVm.state.collectAsStateWithLifecycle()
@@ -662,6 +663,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                         composable(Routes.SETTINGS_LOOK) { com.spotifry.music.ui.settings.LookSettings(settingsVm, { nav.popBackStack() }, inset) }
                         composable(Routes.SETTINGS_PHONE) { com.spotifry.music.ui.settings.PhoneSettings(settingsVm, { nav.popBackStack() }, inset) }
                         composable(Routes.SETTINGS_LYRICS) { com.spotifry.music.ui.settings.LyricsSettings(settingsVm, { nav.popBackStack() }, inset) }
+                        composable(Routes.SETTINGS_SYNC) { com.spotifry.music.ui.settings.SyncSettings(c.sync, settingsVm, backupActions, { c.updates.check(); nav.navigate(Routes.SETTINGS_ABOUT) { launchSingleTop = true } }, { nav.popBackStack() }, inset) }
                         composable(Routes.SETTINGS_HISTORY) { com.spotifry.music.ui.settings.HistorySettings(settingsVm, { nav.popBackStack() }, inset) }
                         composable(Routes.SETTINGS_ABOUT) { com.spotifry.music.ui.settings.AboutSettings(c.updates, { nav.popBackStack() }, inset, { nav.navigate(Routes.SETTINGS_ERRORLOG) { launchSingleTop = true } }) }
                         composable(Routes.SETTINGS_ERRORLOG) { com.spotifry.music.ui.settings.ErrorLogSettings(c.errorLog, { nav.popBackStack() }, inset) }

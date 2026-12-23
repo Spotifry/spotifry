@@ -35,6 +35,11 @@ class SettingsViewModel(
     /** Null while counting. Counted each time the page opens and after clearing covers. */
     val storage: StateFlow<Storage?> = _storage
 
+    private val _keptOff = MutableStateFlow(emptySet<String>())
+    /** Links of the add-ons that came by sync and were looked at: the Sync page doesn't ask about them again. */
+    val keptOff: StateFlow<Set<String>> = _keptOff
+    fun keepOff(a: com.spotifry.music.data.source.AddOn) { _keptOff.value += a.base }
+
     init { count() }
 
     fun count() = viewModelScope.launch(Dispatchers.IO) {

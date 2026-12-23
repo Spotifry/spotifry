@@ -103,6 +103,8 @@ dependencies {
     implementation(libs.haze)
     // drag to change a playlist's order, with the list scrolling near the edges
     implementation(libs.reorderable)
+    // Settings > Sync: reads the code on the computer's screen, without Google's services
+    implementation(libs.zxing.embedded)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

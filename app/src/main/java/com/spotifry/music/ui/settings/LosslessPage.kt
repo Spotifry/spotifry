@@ -168,13 +168,15 @@ fun LosslessSettings(vm: SettingsViewModel, onBack: () -> Unit, bottomInset: Dp)
 }
 
 @Composable
+internal fun okColor() = if (isDark()) Color(0xFF5CCB8F) else Color(0xFF1B7F4B)
+
+@Composable
 private fun StatusLine(text: String, tone: StatusTone) {
     val scheme = MaterialTheme.colorScheme
-    val ok = if (isDark()) Color(0xFF5CCB8F) else Color(0xFF1B7F4B)
     Row(Modifier.padding(top = 1.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         val dot = Modifier.size(8.dp).clip(CircleShape)
         when (tone) {
-            StatusTone.OK -> Box(dot.background(ok))
+            StatusTone.OK -> Box(dot.background(okColor()))
             StatusTone.BAD -> Box(dot.background(scheme.error))
             StatusTone.IDLE -> Box(dot.border(1.5.dp, scheme.onSurfaceVariant, CircleShape))
             StatusTone.PLAIN -> Box(dot.background(scheme.outline))

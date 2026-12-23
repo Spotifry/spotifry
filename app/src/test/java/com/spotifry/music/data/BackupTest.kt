@@ -401,6 +401,16 @@ class BackupTest {
         kotlinx.coroutines.withTimeout(5_000) { vm.step.first { it is com.spotifry.music.ui.settings.BackupStep.Note } } as com.spotifry.music.ui.settings.BackupStep.Note
     }
 
+    @Test fun aSavedBackupSaysWhen() = runBlocking {
+        val failed = vmFor(backups).also { it.save(android.net.Uri.EMPTY); noteAfter(it) }
+        assertEquals(null, failed.savedAt.value)
+        val vm = com.spotifry.music.ui.settings.BackupViewModel(backups, { java.io.ByteArrayOutputStream() }, { null }, {})
+        val before = System.currentTimeMillis()
+        vm.save(android.net.Uri.EMPTY)
+        assertEquals("Backup saved", noteAfter(vm).title)
+        assertTrue(vm.savedAt.value!! in before..System.currentTimeMillis())
+    }
+
     @Test fun aFailureAfterTheMergeKeepsTheLibraryAndSaysSo() = runBlocking {
         var restarts = 0
         val vm = vmFor(Backups(db.backup(), app, failingEdits(trims), queue, "1.0")) { restarts++ }

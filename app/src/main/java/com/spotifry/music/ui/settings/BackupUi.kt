@@ -44,12 +44,16 @@ class BackupViewModel(
 ) : ViewModel() {
     private val _step = MutableStateFlow<BackupStep>(BackupStep.None)
     val step: StateFlow<BackupStep> = _step
+    private val _savedAt = MutableStateFlow<Long?>(null)
+    /** When a backup was last saved since the app was opened. */
+    val savedAt: StateFlow<Long?> = _savedAt
 
     fun save(uri: Uri) = viewModelScope.launch(Dispatchers.IO) {
         _step.value = BackupStep.Working("Saving your backup…")
         _step.value = try {
             val backup = backups.build()
             (output(uri) ?: throw java.io.IOException("no file")).use { writeBackup(backup, it) }
+            _savedAt.value = System.currentTimeMillis()
             BackupStep.Note("Backup saved", "Saved ${backup.summary()}. It holds your listening history, so keep it somewhere private.")
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             BackupStep.Note("Couldn't save the backup", "Check that there's room on the phone, then try again.")
@@ -85,7 +89,7 @@ class BackupViewModel(
     private companion object { const val CANT_OPEN = "Couldn't open that file. Nothing was changed." }
 }
 
-class BackupActions(val save: () -> Unit, val restore: () -> Unit)
+class BackupActions(val save: () -> Unit, val restore: () -> Unit, val savedAt: Long? = null)
 
 /** Android's two file dialogs, and the messages around them. Call once; the actions work from any screen. */
 @Composable
@@ -113,7 +117,8 @@ fun rememberBackupActions(vm: BackupViewModel): BackupActions {
             dismissButton = { TextButton(vm::dismiss) { Text("Cancel") } },
         )
     }
-    return remember(create, open) {
-        BackupActions({ create.launch(backupFileName()) }, { open.launch(arrayOf("application/zip", "application/octet-stream")) })
+    val savedAt by vm.savedAt.collectAsStateWithLifecycle()
+    return remember(create, open, savedAt) {
+        BackupActions({ create.launch(backupFileName()) }, { open.launch(arrayOf("application/zip", "application/octet-stream")) }, savedAt)
     }
 }

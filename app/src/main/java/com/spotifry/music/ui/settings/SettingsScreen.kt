@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +50,7 @@ import com.spotifry.music.data.UpdateState
 /** The main Settings page: category rows with a live line each. Every option lives on the page behind its row. */
 @Composable
 fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, bottomInset: Dp, onOpen: (String) -> Unit, modifier: Modifier = Modifier, updates: com.spotifry.music.data.Updates? = null,
-    profile: com.spotifry.music.ui.profile.ProfileState? = null, profilePhoto: androidx.compose.ui.graphics.ImageBitmap? = null, profileBanner: androidx.compose.ui.graphics.ImageBitmap? = null) {
+    profile: com.spotifry.music.ui.profile.ProfileState? = null, profilePhoto: androidx.compose.ui.graphics.ImageBitmap? = null, profileBanner: androidx.compose.ui.graphics.ImageBitmap? = null, sync: com.spotifry.music.sync.SyncView? = null) {
     val s = vm.settings
     val fade by s.fadeSeconds.collectAsStateWithLifecycle()
     val eqOn by s.eqOn.collectAsStateWithLifecycle()
@@ -83,6 +85,7 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, bottomInset: Dp, o
             }
             Group("") {
                 NavRow(com.spotifry.music.ui.Icons.Storage, "Storage & backup", storage?.let { "${Formatter.formatShortFileSize(context, it.savedBytes + it.songCacheBytes + it.coverBytes + it.dbBytes)} used by Spotifry" } ?: "Counting…") { onOpen(Routes.STORAGE) }
+                if (sync != null) SyncRow(sync) { onOpen(Routes.SETTINGS_SYNC) }
                 NavRow(com.spotifry.music.ui.Icons.History, "History", "Searches and listening history") { onOpen(Routes.SETTINGS_HISTORY) }
             }
             DiscordGroup()
@@ -161,7 +164,7 @@ internal fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title
 
 @Composable
 internal fun Group(title: String, content: @Composable () -> Unit) {
-    if (title.isNotEmpty()) Text(title, Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (title.isNotEmpty()) Text(title, Modifier.padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 8.dp).semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     else androidx.compose.foundation.layout.Spacer(Modifier.padding(top = 12.dp))
     Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface)) {
         content()
