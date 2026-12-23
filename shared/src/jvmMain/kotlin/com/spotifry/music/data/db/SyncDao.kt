@@ -26,6 +26,8 @@ data class SyncCopyRow(val kind: String, val key: String, val value: String)
 data class SyncPlaylistRow(val uid: String, val localId: Long)
 data class SyncLocalRow(val uid: String, val count: Int)
 data class SyncClearedRow(val id: String, val at: Long)
+/** The two key ids, in hex. Not a data class: its text would show them. */
+class SyncPairRow(val desktop: String?, val phoneKey: String?)
 
 /** Everything one comparison needs from music.db, read together. */
 class SyncRead(
@@ -43,6 +45,12 @@ abstract class SyncDao(private val db: AppDatabase) {
     @SkipQueryVerification @Query("SELECT uid, count FROM sync_local") protected abstract suspend fun localRows(): List<SyncLocalRow>
     @SkipQueryVerification @Query("SELECT id, at FROM sync_cleared LIMIT 1") protected abstract suspend fun clearedRow(): SyncClearedRow?
 
+    /** Null on a phone that isn't paired. */
+    @SkipQueryVerification @Query("SELECT desktop, phoneKey FROM sync_state LIMIT 1") abstract suspend fun pair(): SyncPairRow?
+    @SkipQueryVerification @Query("INSERT INTO sync_state (id, desktop, phoneKey, name, address) VALUES (1, :desktop, :phoneKey, :name, :address)")
+    abstract suspend fun putPair(desktop: String, phoneKey: String, name: String, address: String)
+
+    @SkipQueryVerification @Query("DELETE FROM sync_state") protected abstract suspend fun dropState()
     @SkipQueryVerification @Query("DELETE FROM sync_copy") protected abstract suspend fun dropCopy()
     @SkipQueryVerification @Query("DELETE FROM sync_playlists") protected abstract suspend fun dropUids()
     @SkipQueryVerification @Query("DELETE FROM sync_local") protected abstract suspend fun dropLocalCounts()
@@ -88,6 +96,15 @@ abstract class SyncDao(private val db: AppDatabase) {
         dropUids()
         dropLocalCounts()
         dropSyncId()
+    }
+
+    /** Empties every sync table, for unpairing. The clear marker goes too: another phone would tell of this one's clear too early. */
+    @Transaction
+    open suspend fun forgetPairing() {
+        startOver()
+        dropState()
+        dropTodo()
+        dropCleared()
     }
 
     /** The other device's clear. [at] 0 only takes over its marker. */

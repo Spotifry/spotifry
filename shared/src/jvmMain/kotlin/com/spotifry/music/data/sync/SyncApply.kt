@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.ByteString
+import okio.ByteString.Companion.decodeHex
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONException
@@ -98,14 +99,15 @@ private fun goodValue(k: ItemKey, v: Any): Boolean {
 }
 
 /** Checks everything but the pictures, before anything is used. */
-fun parseReply(json: String): SyncReply = try {
-    val o = JSONObject(json)
+fun parseReply(json: String): SyncReply = readAnswer(json, ::readReply)
+
+internal fun readReply(o: JSONObject): SyncReply {
     fun objects(a: JSONArray) = a.list().map { it as? JSONObject ?: throw BadReply("bad list in the answer") }
     fun text(o: JSONObject, name: String) = o.opt(name) as? String ?: throw BadReply("bad text in the answer")
     fun key(o: JSONObject) = ItemKey(text(o, "kind"), text(o, "key")).also { need(goodKey(it), "key") }
     fun value(k: ItemKey, v: Any?) = if (v == null || v == JSONObject.NULL) null else { need(goodValue(k, v), "value"); canonical(v) }
     val copy = o.getJSONObject("copy")
-    SyncReply(
+    return SyncReply(
         text(o, "syncId").also { need(it.isNotEmpty() && fits(it), "syncId") },
         objects(o.getJSONArray("ops")).map { op -> key(op).let { SyncOp(it, value(it, op.opt("old")), value(it, op.opt("new"))) } },
         objects(copy.getJSONArray("set")).associate { i -> key(i).let { it to (value(it, i.opt("value")) ?: throw BadReply("bad value in the answer")) } },
@@ -119,6 +121,10 @@ fun parseReply(json: String): SyncReply = try {
         },
         o.getJSONArray("want").list().map { need(it is String && HASH.matches(it), "hash"); it as String },
     )
+}
+
+internal fun <T> readAnswer(json: String, read: (JSONObject) -> T): T = try {
+    read(JSONObject(json))
 } catch (e: JSONException) {
     throw BadReply("the answer can't be read") // without the cause: its message quotes the text
 } catch (e: NumberFormatException) {
@@ -137,6 +143,33 @@ class SyncApply(
 
     /** Call when the app starts and before every comparison. */
     suspend fun finishLeftovers() = withContext(Dispatchers.IO + NonCancellable) { one.withLock { deleteUnused(finish()) } }
+
+    /** The paired desktop's key id. Without this phone's key, or with another one, the database came from another phone: that unpairs. */
+    suspend fun paired(phone: ByteArray?): ByteArray? = withContext(Dispatchers.IO + NonCancellable) {
+        one.withLock {
+            val row = dao.pair() ?: return@withLock null
+            val desktop = row.desktop?.takeIf { phone != null && row.phoneKey == phone.toByteString().hex() }
+            if (desktop == null) forget()
+            desktop?.decodeHex()?.toByteArray()
+        }
+    }
+
+    /** Once both sides said yes. Starts from nothing, also with the same desktop again. */
+    suspend fun pair(desktop: ByteArray, phone: ByteArray, name: String, address: String) = withContext(Dispatchers.IO + NonCancellable) {
+        one.withLock {
+            if (dao.pair() != null) forget()
+            dao.putPair(desktop.toByteString().hex(), phone.toByteString().hex(), name, address)
+        }
+    }
+
+    /** The library stays. Delete the key after this. */
+    suspend fun unpair() = withContext(Dispatchers.IO + NonCancellable) { one.withLock { forget() } }
+
+    /** What the last sync still had to write is written first. */
+    private suspend fun forget() {
+        deleteUnused(finish())
+        dao.forgetPairing()
+    }
 
     /** [sent] is the library the changes were read from; [pictures] by hash. Throws [BadReply] before anything is changed. */
     suspend fun apply(reply: SyncReply, sent: SyncLibrary, pictures: Map<String, ByteString>) = withContext(Dispatchers.IO) {

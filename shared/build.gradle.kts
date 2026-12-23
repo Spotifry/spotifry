@@ -34,6 +34,7 @@ kotlin {
             implementation(libs.junit)
             implementation(libs.coroutines.test)
             implementation(libs.okhttp.mockwebserver)
+            implementation(libs.okhttp.tls)
             implementation("androidx.sqlite:sqlite-bundled:2.5.2")
             implementation("org.json:json:20261213")
         }

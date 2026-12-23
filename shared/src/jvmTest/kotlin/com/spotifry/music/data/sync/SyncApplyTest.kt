@@ -587,11 +587,11 @@ class SyncApplyTest {
         item("station", "s", mapOf("stationuuid" to "s", "name" to "S", "url_resolved" to "https://r.example")), item("saved", A, mapOf("savedAt" to 5)),
         item("notSuggested", B, true), item("artistName", "x", mapOf("show" to "own", "style" to "neon", "logoFile" to hash(ARTIST_LOGO))),
     )
-    private suspend fun crashed(crash: TestPrefs = app) {
+    private suspend fun crashed(crash: TestPrefs = app, keep: Boolean = false) {
         synced()
         val sent = library()
         crash.crash = true
-        assertTrue(runCatching { on.sync.apply(answer(sent, outsideValues), sent, pictures(ARTIST_LOGO)) }.isFailure)
+        assertTrue(runCatching { on.sync.apply(answer(sent, if (keep) sent.items + outsideValues else outsideValues), sent, pictures(ARTIST_LOGO)) }.isFailure)
         crash.crash = false
         restart()
     }
@@ -988,5 +988,58 @@ class SyncApplyTest {
         val better = listOf(Song(A, "Other", "Other", 1, null), Song(B, "Real", "One", 5, "https://t.example"))
         on.sync.apply(reply(emptyList(), songs = better), library(), emptyMap())
         assertEquals("Title $A" to better[1], db.songs().get(A)!!.title to db.songs().get(B)!!.toSong())
+    }
+
+    // pairing
+
+    private val desktopKey = ByteArray(32) { 1 }
+    private val phoneKey = ByteArray(32) { 2 }
+    private val syncTables = listOf("sync_state", "sync_copy", "sync_playlists", "sync_local", "sync_todo", "sync_cleared")
+    /** Paired, with a row in every sync table and a sync that a crash cut short. */
+    private suspend fun pairedAndCut() {
+        load(emptyMap())
+        on.sync.pair(desktopKey, phoneKey, "my-pc", "192.168.1.20")
+        playlist(A, "local:5"); dao.clearListening("a".repeat(32), 1)
+        crashed(keep = true)
+        for (t in syncTables) assertTrue("$t has no row", count(t) > 0)
+    }
+    private suspend fun unpaired() {
+        for (t in syncTables) assertEquals(t, 0L, count(t))
+        assertEquals("the leftovers were finished first", "Sam", app.getString(Settings.NAME, null))
+        assertEquals("the library stays", 1L, count("playlists"))
+        assertNull(on.sync.paired(phoneKey))
+    }
+
+    @Test fun restored_database_without_the_key_is_unpaired() = runBlocking<Unit> {
+        for (now in listOf(null, ByteArray(32) { 3 })) {
+            pairedAndCut()
+            assertEquals(desktopKey.toByteString(), on.sync.paired(phoneKey)?.toByteString())
+            assertTrue(count("sync_copy") > 0)
+            assertNull(on.sync.paired(now))
+            unpaired()
+            sql("DELETE FROM playlists")
+        }
+    }
+
+    @Test fun unpairing_forgets_every_sync_row() = runBlocking<Unit> {
+        pairedAndCut()
+        on.sync.unpair()
+        unpaired()
+    }
+
+    @Test fun pairing_again_starts_from_nothing() = runBlocking<Unit> {
+        pairedAndCut()
+        on.sync.pair(ByteArray(32) { 9 }, phoneKey, "other", "10.0.0.5")
+        for (t in syncTables) assertEquals(t, if (t == "sync_state") 1L else 0L, count(t))
+        assertEquals(ByteArray(32) { 9 }.toByteString(), on.sync.paired(phoneKey)?.toByteString())
+        assertEquals(1L, count("sync_state WHERE name = 'other' AND address = '10.0.0.5' AND syncId IS NULL"))
+        assertTrue(changes().first)
+    }
+
+    @Test fun a_phone_never_paired_keeps_its_clear() = runBlocking<Unit> {
+        dao.clearListening("a".repeat(32), 1)
+        assertNull(on.sync.paired(null)); assertNull(on.sync.paired(phoneKey))
+        on.sync.pair(desktopKey, phoneKey, "my-pc", "10.0.0.5")
+        assertEquals(1L, count("sync_cleared"))
     }
 }
