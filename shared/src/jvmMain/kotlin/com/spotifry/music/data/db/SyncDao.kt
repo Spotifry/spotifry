@@ -34,6 +34,9 @@ class SyncRead(
     val cleared: SyncClearedRow?, val uids: List<SyncPlaylistRow>, val copy: Items, val localBefore: Map<String, Int>, val first: Boolean,
 )
 
+/** The sync_todo row that says the settings files still need their stamp. */
+internal const val FIRST_SYNC = """{"first":true}"""
+
 /** The library as sync items, and what changed since the last sync. Room doesn't know the sync_ tables ([AppDatabase.SYNC_TABLES]). */
 @Dao
 abstract class SyncDao(private val db: AppDatabase) {
@@ -111,10 +114,10 @@ abstract class SyncDao(private val db: AppDatabase) {
         todo.forEach { addTodo(it) }
     }
 
-    /** The [todo] rows are done. [notKept] couldn't be stored here: out of the copy, or the next sync would report them removed. */
+    /** The [todo] rows are done. [notKept], with its old value, couldn't be stored here: the copy goes back to that, or the next sync would report an edit or a removal. */
     @Transaction
-    open suspend fun finished(notKept: List<ItemKey>) {
-        notKept.forEach { dropCopy(it.kind, it.key) }
+    open suspend fun finished(notKept: Map<ItemKey, String?>) {
+        notKept.forEach { (k, old) -> if (old == null) dropCopy(k.kind, k.key) else putCopy(k.kind, k.key, old) }
         dropTodo()
     }
 

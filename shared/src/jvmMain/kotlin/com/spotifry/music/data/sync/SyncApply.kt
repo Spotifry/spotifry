@@ -6,6 +6,7 @@ import com.spotifry.music.data.RadioFavourites
 import com.spotifry.music.data.RestoreQueue
 import com.spotifry.music.data.Settings
 import com.spotifry.music.data.db.AppDatabase
+import com.spotifry.music.data.db.FIRST_SYNC
 import com.spotifry.music.data.db.ListenEntity
 import com.spotifry.music.data.db.PlayCountEntity
 import com.spotifry.music.data.db.PlaylistEntity
@@ -18,6 +19,7 @@ import com.spotifry.music.data.isPlainFileName
 import com.spotifry.music.data.isPng
 import com.spotifry.music.data.source.Song
 import com.spotifry.music.data.source.addOnBase
+import com.spotifry.music.data.source.parseStations
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -141,10 +143,10 @@ class SyncApply(
     suspend fun apply(reply: SyncReply, sent: SyncLibrary, pictures: Map<String, ByteString>) = withContext(Dispatchers.IO) {
         // not stopped halfway: a stop just after the transaction would look like a failure and take its pictures away
         one.withLock { withContext(NonCancellable) {
-            finish()
-            val files = savePictures(neededPictures(reply, pictures))
-            val old = ArrayList<File>(files.values)
+            val old = ArrayList(finish())
             try {
+                val files = savePictures(neededPictures(reply, pictures))
+                old += files.values
                 dao.library(outside) // hashes every picture: no file is read inside the transaction
                 dao.transaction { Changes(reply, sent, files, old).apply() }
                 old += finish()
@@ -229,7 +231,7 @@ class SyncApply(
         /** One row per change, since Android can't read one very large value. */
         private fun todo(): List<String> = reply.ops.filter { it.item.kind !in DATABASE_KINDS && !(it.item.kind == "saved" && it.item in now.items) }.map {
             JSONObject().put("kind", it.item.kind).put("key", it.item.key).put("old", it.old).put("new", it.new).put("file", files[it.item to "logoFile"]?.name).toString()
-        } + if (r.first) listOf(JSONObject().put("first", true).toString()) else emptyList()
+        } + if (r.first) listOf(FIRST_SYNC) else emptyList()
 
         private suspend fun addSongs(ops: List<SyncOp>) {
             val here = r.songs.associate { it.id to it.toSong() }
@@ -373,10 +375,11 @@ class SyncApply(
 
     // the part outside it
 
-    /** Tab-separated lines can't hold every text, and an add-on link must be one this app accepts. */
+    /** Tab-separated lines can't hold every text, an add-on link must be one this app accepts, and a station one it can show. */
     private fun canStore(op: SyncOp): Boolean {
-        val v = op.new?.takeIf { op.item.kind in setOf("addOn", "artist", "artistName") }?.let(::JSONObject) ?: return true
+        val v = op.new?.takeIf { op.item.kind in setOf("addOn", "station", "artist", "artistName") }?.let(::JSONObject) ?: return true
         if (op.item.kind == "addOn") return addOnBase(op.item.key) != null
+        if (op.item.kind == "station") return parseStations("[${op.new}]").isNotEmpty() // the next star tap would drop it
         if (op.item.key.isBlank() || (listOf(op.item.key) + v.fields().values).any { it is String && it.any { c -> c in "\t\n\r" } }) return false
         return op.item.kind != "artist" || PickedArtist(v.getString("name"), "", null).key == op.item.key
     }
@@ -403,7 +406,7 @@ class SyncApply(
             // after the stations: they share a file, and its stamp must not be there before they are
             settings.applySynced((go - "station" - "trim").values.flatten(), logos, stamp = first)
             outside.applySynced(go["trim"].orEmpty(), stamp = first)
-            not.map { it.item }
+            not.associate { it.item to it.old }
         }
         val here = db.backup().savedIds().toSet()
         // oldest first, so the Saved page comes back in its old order, as after a restore

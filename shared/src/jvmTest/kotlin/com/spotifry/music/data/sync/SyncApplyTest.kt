@@ -329,6 +329,33 @@ class SyncApplyTest {
         assertEquals(1 to 1, covers.list()!!.size to artistLogos.list()!!.size)
     }
 
+    @Test fun a_broken_picture_file_blocks_nothing() = runBlocking<Unit> {
+        // empty, and of the wrong type
+        for (bytes in listOf(ByteArray(0), LOGO)) {
+            load(emptyMap())
+            val id = playlist(A)
+            File(covers, "c.jpg").writeBytes(bytes); db.playlists().setCover(id, "c.jpg")
+            File(artistLogos, "a.png").writeBytes(bytes.copyOf(minOf(bytes.size, 3))); set { putString(Settings.ARTIST_NAMES, "x\town\tneon\ta.png\t1") }
+            restart(); synced()
+            // a changed look
+            var sent = library()
+            var want = sent.items.with("artistName", "x", "style", "gothic")
+            on.sync.apply(answer(sent, want), sent, emptyMap())
+            assertEquals(want to NOTHING, library().items to news())
+            // a new cover
+            sent = library()
+            want = want.with("playlist", UID, "cover", hash(JPEG))
+            on.sync.apply(answer(sent, want), sent, pictures(JPEG))
+            assertEquals(want to NOTHING, library().items to news())
+            // a removed playlist, its cover broken again
+            File(covers, "d.jpg").writeBytes(bytes); db.playlists().setCover(id, "d.jpg")
+            restart(); synced()
+            sent = library()
+            on.sync.apply(answer(sent, sent.items.filterKeys { it.kind !in PLAYLIST_KINDS }), sent, emptyMap())
+            assertEquals(0L to NOTHING, count("playlists") to news())
+        }
+    }
+
     @Test fun a_picture_already_here_is_copied() = runBlocking<Unit> {
         playlist()
         File(artistLogos, "a.png").writeBytes(LOGO)
@@ -549,6 +576,31 @@ class SyncApplyTest {
         }
     }
 
+    @Test fun a_logo_replaced_by_a_leftover_run_goes_with_the_next_sync() = runBlocking<Unit> {
+        File(artistLogos, "a.png").writeBytes(LOGO); set { putString(Settings.ARTIST_NAMES, "x\town\tneon\ta.png\t1") }
+        restart()
+        crashed()
+        assertEquals(2, artistLogos.list()!!.size)
+        // also when the next answer is refused
+        assertTrue(runCatching { on.sync.apply(reply(emptyList()), library(), mapOf(hash(JPEG) to LOGO.toByteString())) }.exceptionOrNull() is BadReply)
+        assertEquals(1, artistLogos.list()!!.size)
+        assertEquals(hash(ARTIST_LOGO), hash(artistLogos.listFiles()!!.single().readBytes()))
+    }
+
+    @Test fun a_restore_before_a_first_sync_is_finished_leaves_no_stamp() = runBlocking<Unit> {
+        val sent = library()
+        app.crash = true
+        assertTrue(runCatching { on.sync.apply(answer(sent, outsideValues), sent, pictures(ARTIST_LOGO)) }.isFailure)
+        app.crash = false
+        val none = emptyList<Nothing>()
+        Backups(db.backup(), app, trims, on.waiting, "1").restore(BackupFile("1", 1, none, none, none, none, none, mapOf(Settings.NAME to "Restored"), emptyMap()))
+        restart(); on.sync.finishLeftovers()
+        assertFalse(app.contains(SYNC_STAMP) || trims.contains(SYNC_STAMP))
+        assertEquals("the rest of the record is still finished", "Restored" to "1,2", app.getString(Settings.NAME, null) to trims.getString(A, null))
+        val c = changes()
+        assertEquals(true to emptySet<ItemKey>(), c.first to c.gone)
+    }
+
     @Test fun leftovers_leave_a_newer_edit_alone() = runBlocking<Unit> {
         crashed()
         set { putString(Settings.NAME, "Mine") }; set(trims) { putString(A, "7,8") }
@@ -662,6 +714,30 @@ class SyncApplyTest {
         // once it reads again, what never got in isn't reported as removed
         set { putString(Settings.RADIO_FAVOURITES, "[]"); remove(Settings.NAME) }; set(trims) { remove(A) }
         assertEquals(NOTHING, news())
+    }
+
+    private suspend fun copyOf(k: ItemKey) = db.useWriterConnection { c -> c.usePrepared("SELECT value FROM sync_copy WHERE kind = '${k.kind}' AND key = '${k.key}'") { if (it.step()) it.getText(0) else null } }
+
+    @Test fun an_edit_that_cant_be_stored_keeps_the_old_copy() = runBlocking<Unit> {
+        fun artist(k: String, name: String, url: String) = item("artist", k, mapOf("name" to name, "url" to url))
+        fun station(k: String, url: String, name: String = "S") = item("station", k, mapOf("stationuuid" to k, "name" to name, "url_resolved" to url))
+        for (crash in listOf(false, true)) {
+            load(mapOf(artist("x", "X", "u"), station("s", "https://r.example")))
+            synced()
+            val sent = library()
+            val news = mapOf(artist("x", "X", "a\tb"), artist("y", "Y", "a\nb"), item("addOn", "http://far.example", mapOf("name" to "Far", "base" to "http://far.example")),
+                station("s", "ftp://r.example"), station("t", "https://r.example", name = " "))
+            app.crash = crash
+            assertEquals(crash, runCatching { on.sync.apply(answer(sent, sent.items + news), sent, emptyMap()) }.isFailure)
+            app.crash = false
+            restart(); on.sync.finishLeftovers()
+            assertEquals(sent.items, library().items)
+            assertEquals(NOTHING, news())
+            for (k in news.keys) assertEquals("$k", sent.items[k], copyOf(k))
+            // a star tap drops nothing that then looks removed
+            on.radio.toggle(RadioStation("mine", "M", "https://m.example", null, "", "", "", 0))
+            assertEquals(emptySet<ItemKey>(), changes().gone)
+        }
     }
 
     @Test fun new_add_on_starts_off() = runBlocking<Unit> {

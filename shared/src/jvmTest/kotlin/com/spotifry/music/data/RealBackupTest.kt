@@ -24,7 +24,7 @@ class RealBackupTest {
         println("read: ${original.summary()}, ${original.history.size} history, ${original.plays.size} plays, ${original.listens.size} listens, ${original.settings.size} settings, ${original.notes.size} notes")
 
         val db = Room.inMemoryDatabaseBuilder<AppDatabase>(factory = { AppDatabase_Impl() })
-            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()
+            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).addCallback(AppDatabase.ADD_SYNC_TABLES).build()
         try {
             val app = MemoryPrefs(); val trims = MemoryPrefs()
             val queue = RestoreQueue(MemoryPrefs(), db.songs(), save = {}, metered = { false })

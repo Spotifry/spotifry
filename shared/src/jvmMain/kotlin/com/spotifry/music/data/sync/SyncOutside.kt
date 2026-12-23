@@ -101,11 +101,13 @@ class SyncOutside(private val app: Prefs, private val trims: Prefs, internal val
         val size = file.length()
         if (!file.isFile || size > MAX_COVER_BYTES) return null
         val id = "${file.path}|$size|${file.lastModified()}"
-        hashes[id]?.let { return it }
-        if (!read) return NOT_READ
-        val bytes = try { file.readBytes().toByteString() } catch (e: IOException) { return null }
-        if (!(if (file.parentFile == playlistCovers) isJpeg(bytes) else isPng(bytes))) return null
-        return bytes.sha256().hex().also { hashes[id] = it }
+        // "" for a file that can't be sent: it must not look like one nobody examined
+        val hash = hashes[id] ?: if (!read) return NOT_READ else {
+            val bytes = try { file.readBytes().toByteString() } catch (e: IOException) { null }
+            val usable = bytes != null && if (file.parentFile == playlistCovers) isJpeg(bytes) else isPng(bytes)
+            (if (usable) bytes!!.sha256().hex() else "").also { hashes[id] = it }
+        }
+        return hash.ifEmpty { null }
     }
 
     /** A picture on this phone with that hash. */
@@ -138,8 +140,14 @@ internal fun editLines(stored: String, isIt: (List<String>) -> Boolean, change: 
 }
 
 /** The same for a JSON list of objects, found by [field]. A new one goes first or last. */
-internal fun editObjects(stored: String, field: String, key: String, newFirst: Boolean, change: (JSONObject?) -> JSONObject?): String {
-    val all = if (stored.isBlank()) ArrayList() else JSONArray(stored).list().toMutableList()
+internal fun editObjects(stored: String, field: String, key: String, newFirst: Boolean, change: (JSONObject?) -> JSONObject?): String =
+    editObjects(stored) { editObject(it, field, key, newFirst, change) }
+
+/** Reads and writes the list once, for any number of [edits]. */
+internal fun editObjects(stored: String, edits: (MutableList<Any?>) -> Unit): String =
+    JSONArray((if (stored.isBlank()) ArrayList() else JSONArray(stored).list().toMutableList()).also(edits)).toString()
+
+internal fun editObject(all: MutableList<Any?>, field: String, key: String, newFirst: Boolean, change: (JSONObject?) -> JSONObject?) {
     fun isIt(o: Any?) = (o as? JSONObject)?.opt(field) == key
     val at = all.indexOfFirst(::isIt)
     val new = change(all.getOrNull(at) as? JSONObject)
@@ -149,5 +157,4 @@ internal fun editObjects(stored: String, field: String, key: String, newFirst: B
         newFirst -> all.add(0, new)
         else -> all.add(new)
     }
-    return JSONArray(all).toString()
 }

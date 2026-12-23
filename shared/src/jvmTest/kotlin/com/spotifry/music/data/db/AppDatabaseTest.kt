@@ -22,7 +22,7 @@ class AppDatabaseTest {
 
     @Before fun open() {
         db = Room.inMemoryDatabaseBuilder<AppDatabase>(factory = { AppDatabase_Impl() })
-            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).build()
+            .setDriver(BundledSQLiteDriver()).setQueryCoroutineContext(Dispatchers.IO).addCallback(AppDatabase.ADD_SYNC_TABLES).build()
     }
 
     @After fun close() = db.close()

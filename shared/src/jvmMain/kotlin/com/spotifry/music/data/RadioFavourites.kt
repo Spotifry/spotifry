@@ -4,6 +4,7 @@ import com.spotifry.music.data.source.RadioStation
 import com.spotifry.music.data.source.parseStations
 import com.spotifry.music.data.source.toJson
 import com.spotifry.music.data.sync.SyncOp
+import com.spotifry.music.data.sync.editObject
 import com.spotifry.music.data.sync.editObjects
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,7 +28,9 @@ class RadioFavourites(private val prefs: Prefs) {
     /** Stations that sync brought, already checked against what is here: stored as received, new ones first. Main thread only, like [toggle]. */
     fun applySynced(ops: List<SyncOp>) {
         if (ops.isEmpty()) return
-        val stored = ops.fold(prefs.getString(Settings.RADIO_FAVOURITES, null).orEmpty()) { s, op -> editObjects(s, "stationuuid", op.item.key, newFirst = true) { op.new?.let(::JSONObject) } }
+        val stored = editObjects(prefs.getString(Settings.RADIO_FAVOURITES, null).orEmpty()) { all ->
+            for (op in ops) editObject(all, "stationuuid", op.item.key, newFirst = true) { op.new?.let(::JSONObject) }
+        }
         val written = prefs.edit().putString(Settings.RADIO_FAVOURITES, stored).commit()
         _stations.value = read()
         check(written) { "stations not written" }
