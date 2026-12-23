@@ -31,14 +31,16 @@ class RestoreCardTest {
 
     @Test fun waitingAsksFirstAndDefaultsToWifiOnly() {
         show(340, RestoreStatus.Idle)
-        compose.onNodeWithText("340 songs were saved on your old phone").assertIsDisplayed()
+        compose.onNodeWithText("340 songs aren't downloaded yet").assertIsDisplayed()
+        compose.onNodeWithText("They were saved on another device.").assertIsDisplayed()
         compose.onNodeWithText("Download 340 songs").performClick()
         assertEquals(listOf(true), asked)
     }
 
     @Test fun wifiOnlyCanBeTurnedOff() {
         show(1, RestoreStatus.Idle)
-        compose.onNodeWithText("1 song was saved on your old phone").assertIsDisplayed()
+        compose.onNodeWithText("1 song isn't downloaded yet").assertIsDisplayed()
+        compose.onNodeWithText("It was saved on another device.").assertIsDisplayed()
         compose.onNodeWithText("Wi-Fi only").performClick()
         compose.onNodeWithText("Download 1 song").performClick()
         assertEquals(listOf(false), asked)

@@ -103,7 +103,7 @@ fun SavedScreen(vm: SavedViewModel, onFindSong: () -> Unit, onMore: (Song) -> Un
     )
 }
 
-/** After a restore: the songs that were saved on the old phone, waiting to be downloaded again, a few GB at most only if asked. */
+/** After a restore or a sync: the songs that were saved on another device, waiting to be downloaded here, a few GB at most only if asked. */
 @Composable
 internal fun RestoreCard(left: Int, status: RestoreStatus, onDownload: (wifiOnly: Boolean) -> Unit, onStop: () -> Unit, onForget: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -113,7 +113,7 @@ internal fun RestoreCard(left: Int, status: RestoreStatus, onDownload: (wifiOnly
         RestoreStatus.Running -> "Downloading your saved songs" to "$songs left. You can keep listening."
         RestoreStatus.NeedsWifi -> "$songs waiting for Wi-Fi" to "Connect to Wi-Fi, or turn off Wi-Fi only."
         is RestoreStatus.Failed -> "${status.count} ${if (status.count == 1) "song" else "songs"} didn't download" to "Check your connection, then try again."
-        RestoreStatus.Idle -> "$songs ${if (left == 1) "was" else "were"} saved on your old phone" to "Their music files didn't come with the backup."
+        RestoreStatus.Idle -> "$songs ${if (left == 1) "isn't" else "aren't"} downloaded yet" to "${if (left == 1) "It was" else "They were"} saved on another device."
     }
     Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(scheme.surface).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
