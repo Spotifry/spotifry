@@ -15,4 +15,4 @@ fun androidMigration(step: AppDatabase.Step): Migration = object : Migration(ste
 
 /** Opens the phone's database file with every upgrade the shared module knows. */
 fun AppDatabase.Companion.create(context: Context): AppDatabase =
-    Room.databaseBuilder(context, AppDatabase::class.java, "music.db").addMigrations(*STEPS.map(::androidMigration).toTypedArray()).build()
+    Room.databaseBuilder(context, AppDatabase::class.java, "music.db").addMigrations(*STEPS.map(::androidMigration).toTypedArray()).addCallback(ADD_SYNC_TABLES).build()

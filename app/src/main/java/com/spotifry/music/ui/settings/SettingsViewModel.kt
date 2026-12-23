@@ -4,9 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.spotifry.music.data.RecentSearches
 import com.spotifry.music.data.Settings
-import com.spotifry.music.data.db.HistoryDao
-import com.spotifry.music.data.db.PlayCountDao
 import com.spotifry.music.data.db.SongDao
+import com.spotifry.music.data.db.SyncDao
 import com.spotifry.music.ui.components.clearCoverMemory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,9 +19,7 @@ data class Storage(val savedCount: Int, val savedBytes: Long, val coverBytes: Lo
 class SettingsViewModel(
     val settings: Settings,
     val recentSearches: RecentSearches,
-    private val history: HistoryDao,
-    private val plays: PlayCountDao,
-    private val listens: com.spotifry.music.data.db.ListenDao,
+    private val sync: SyncDao,
     private val songs: SongDao,
     private val songsDir: File,
     private val covers: Cache?,
@@ -70,5 +67,5 @@ class SettingsViewModel(
 
     fun clearSearches() = recentSearches.clear()
 
-    fun clearHistory() = viewModelScope.launch { history.clear(); plays.clear(); listens.clear() }
+    fun clearHistory() = viewModelScope.launch { sync.clearListening(java.util.UUID.randomUUID().toString().replace("-", ""), System.currentTimeMillis()) }
 }
