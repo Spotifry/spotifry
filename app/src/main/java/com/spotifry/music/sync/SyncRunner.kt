@@ -68,18 +68,25 @@ import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.io.IOException
 import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.SocketFactory
 
 private const val SETTLE_MS = 5_000L
 private const val CHECK_MS = 60_000L
 private const val POLL_MS = 1_000L
+/** Android names the network a moment after it is asked, and Wi-Fi can go for a moment. */
 private const val FIND_WIFI_MS = 3_000L
+/** The desktop's user has this long to answer. */
+private const val PAIR_MS = 120_000L
 private val WAIT_AFTER_FAILURE_MS = listOf(1L, 2L, 5L, 10L).map { it * 60_000 }
 private const val LISTENS = "listens"
 private val TABLES = arrayOf("songs", "playlists", "playlist_songs", "history", "plays", LISTENS, "song_notes")
 
 sealed interface SyncStatus {
+    /** Nothing has been read yet since the app started. */
+    data object Loading : SyncStatus
     data object NotPaired : SyncStatus
     data object Idle : SyncStatus
     data object Syncing : SyncStatus
@@ -93,14 +100,33 @@ sealed interface SyncStatus {
 
 /** [desktop]: its name. [asking]: what this phone would lose, until [SyncRunner.answer]. [newAddOns]: names of add-ons sync brought since the app started that are still off. */
 data class SyncView(
-    val status: SyncStatus = SyncStatus.NotPaired, val desktop: String? = null, val lastAt: Long? = null,
+    val status: SyncStatus = SyncStatus.Loading, val desktop: String? = null, val lastAt: Long? = null,
     val asking: SyncAnswer.Ask? = null, val newAddOns: List<String> = emptyList(),
 )
 
-enum class PairResult { Paired, Refused, CantConnect }
+sealed interface PairResult {
+    data object Paired : PairResult
+    /** The desktop's user said no, or didn't answer in time. */
+    data object Refused : PairResult
+    /** The code was used, is too old, or is wrong. */
+    data object CodeExpired : PairResult
+    data object CantConnect : PairResult
+    /** [desktop]: as in [SyncStatus.UpdateNeeded]. */
+    data class UpdateNeeded(val desktop: Boolean) : PairResult
+}
 
 /** Ties connections to one Wi-Fi network, so neither mobile data nor a VPN can carry them. */
 class Wifi(val sockets: SocketFactory, val bind: (DatagramSocket) -> Unit)
+
+/** Uses whichever Wi-Fi [now] gives: after a drop the same Wi-Fi is another network to Android. */
+private class CurrentWifi(private val now: () -> Wifi?) : SocketFactory() {
+    private val real get() = (now() ?: throw IOException("no Wi-Fi")).sockets
+    override fun createSocket(): Socket = real.createSocket()
+    override fun createSocket(host: String?, port: Int): Socket = real.createSocket(host, port)
+    override fun createSocket(host: String?, port: Int, from: InetAddress?, fromPort: Int): Socket = real.createSocket(host, port, from, fromPort)
+    override fun createSocket(host: InetAddress?, port: Int): Socket = real.createSocket(host, port)
+    override fun createSocket(host: InetAddress?, port: Int, from: InetAddress?, fromPort: Int): Socket = real.createSocket(host, port, from, fromPort)
+}
 
 /** The Wi-Fi the phone is on, null for none. A request leaves out VPNs by itself, also one that runs over Wi-Fi. */
 fun ConnectivityManager.wifi(): Flow<Wifi?> = callbackFlow<Network?> {
@@ -122,7 +148,7 @@ class SyncRunner(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO), private val now: () -> Long = System::currentTimeMillis,
     private val port: Int = SYNC_PORT, private val find: (Wifi) -> List<String> = { w -> findDesktops(w.bind).mapNotNull { it.hostAddress } },
 ) {
-    private enum class Next { CHECK, WAITING, FAILED, STOPPED }
+    private enum class Next { CHECK, WAITING, FAILED, NO_WIFI, STOPPED }
 
     private val dao = db.sync()
     private val applier = SyncApply(db, outside, waiting, settings, radio)
@@ -136,19 +162,23 @@ class SyncRunner(
     /** Something may differ from the shared copy. Applying a sync sets it too: only comparing tells an edit from that. */
     private val touched = AtomicBoolean()
     private val holds = MutableStateFlow(0)
-    @Volatile private var network: Wifi? = null
+    private val network = MutableStateFlow<Wifi?>(null)
     @Volatile private var running: Job? = null
     /** The listener's answer until the desktop has replied to it. In memory only: it belongs to the question just asked. */
     @Volatile private var answer: Pair<String, Boolean>? = null
+    /** Held while [answer] and the question shown change together. */
+    private val asked = Any()
     /** Links of the add-ons sync brought. */
     @Volatile private var arrived = emptySet<String>()
 
     fun syncNow() { wake.trySend(Unit) }
 
     fun answer(remove: Boolean) {
-        val ask = _view.value.asking ?: return
-        answer = ask.token to remove
-        _view.update { it.copy(asking = null) }
+        synchronized(asked) {
+            val ask = _view.value.asking ?: return
+            answer = ask.token to remove
+            _view.update { it.copy(asking = null) }
+        }
         syncNow()
     }
 
@@ -162,7 +192,8 @@ class SyncRunner(
     /** Runs until cancelled. */
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     suspend fun whileOnScreen(): Unit = coroutineScope {
-        launch { wifi.collect { network = it; syncNow() } }
+        _view.update { if (it.status == SyncStatus.NoWifi) it.copy(status = SyncStatus.Loading) else it } // that was then
+        launch { wifi.collect { network.value = it; syncNow() } }
         launch { edits().debounce(SETTLE_MS).collect { edited.trySend(Unit) } }
         launch { settings.addOns.collect { showNewAddOns() } }
         wake.receive() // the network is known now
@@ -178,6 +209,11 @@ class SyncRunner(
                 Next.CHECK -> select { wake.onReceive { true }; edited.onReceive { false }; onTimeout(CHECK_MS) { false } }
                 Next.WAITING -> { withTimeoutOrNull(CHECK_MS) { wake.receive() }; true }
                 Next.FAILED -> { withTimeoutOrNull(WAIT_AFTER_FAILURE_MS[minOf(failures, WAIT_AFTER_FAILURE_MS.size) - 1]) { wake.receive() }; true }
+                Next.NO_WIFI -> {
+                    if (withTimeoutOrNull(FIND_WIFI_MS) { network.filterNotNull().first() } == null) status(SyncStatus.NoWifi)
+                    wake.receive() // its return is one
+                    true
+                }
                 Next.STOPPED -> { wake.receive(); true }
             }
         }
@@ -204,7 +240,8 @@ class SyncRunner(
         lock.withLock {
             try { attempt(all) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 logBug(e)
-                status(when { e is UpdateNeeded -> SyncStatus.UpdateNeeded(e.desktop); network == null -> SyncStatus.NoWifi; else -> SyncStatus.CantConnect })
+                if (e !is UpdateNeeded && network.value == null) return@withLock Next.NO_WIFI
+                status(if (e is UpdateNeeded) SyncStatus.UpdateNeeded(e.desktop) else SyncStatus.CantConnect)
                 Next.FAILED
             }
         }
@@ -220,7 +257,7 @@ class SyncRunner(
         val desktop = row?.let { applier.paired(key?.id) }
         if (row == null || key == null || desktop == null) { unpaired(); return Next.STOPPED }
         _view.update { it.copy(desktop = row.name, lastAt = row.lastAt) }
-        val wifi = network ?: run { status(SyncStatus.NoWifi); return Next.STOPPED }
+        val wifi = network.value ?: return Next.NO_WIFI
         val changes = if (!all && touched.get()) read().takeIf { it.first || it.set.isNotEmpty() || it.gone.isNotEmpty() || it.keep.isNotEmpty() } else null
         if (all || changes != null) status(SyncStatus.Syncing)
         SyncClient(key, desktop, wifi.sockets, port).use { client ->
@@ -240,7 +277,7 @@ class SyncRunner(
 
     private fun unpaired() {
         answer = null
-        _view.update { SyncView(newAddOns = it.newAddOns) }
+        _view.update { SyncView(SyncStatus.NotPaired, newAddOns = it.newAddOns) }
     }
 
     /** The last address first: asking the network takes 2 s. */
@@ -261,9 +298,14 @@ class SyncRunner(
         var changes = first
         var restarted = false
         while (true) {
-            val reply = client.sync(if (changes.first) null else dao.pair()?.syncId, changes, answer)
-            answer = null
-            _view.update { it.copy(asking = reply as? SyncAnswer.Ask) }
+            val sent = answer
+            val reply = client.sync(if (changes.first) null else dao.pair()?.syncId, changes, sent)
+            synchronized(asked) {
+                val ask = reply as? SyncAnswer.Ask
+                // one given meanwhile goes with the next sync, but never for another question
+                if (answer === sent || ask != null && ask.token != answer?.first) answer = null
+                _view.update { v -> v.copy(asking = ask.takeIf { answer == null }) }
+            }
             when (reply) {
                 SyncAnswer.Same -> return null
                 SyncAnswer.Waiting -> { status(SyncStatus.WaitingForDesktop); return Next.WAITING }
@@ -306,18 +348,35 @@ class SyncRunner(
 
     /** [onDigits] gets the 6 digits once the desktop has accepted the code. Cancelling saves nothing. */
     suspend fun pair(code: PairCode, onDigits: (String) -> Unit): PairResult = try {
-        val key = withContext(Dispatchers.IO) { keys.get() ?: keys.create() }
-        val wifi = withTimeoutOrNull(FIND_WIFI_MS) { wifi.filterNotNull().first() } ?: throw IOException("no Wi-Fi")
-        withContext(Dispatchers.IO) { SyncClient(key, code.desktop, wifi.sockets, code.port) }.use { client ->
-            val (host, name) = meet(client, code)
-            onDigits(pairDigits(code.desktop, key.id, code.secret))
-            var state = client.pairState()
-            while (state == PairState.WAITING) { delay(POLL_MS); state = client.pairState() }
-            if (state == PairState.PAIRED) { save(code, key.id, name, host); PairResult.Paired } else PairResult.Refused
+        coroutineScope {
+            val network = MutableStateFlow<Wifi?>(null)
+            val follow = launch { wifi.collect { network.value = it } }
+            try { pair(code, network, onDigits) } finally { follow.cancel() }
         }
     } catch (e: CancellationException) { throw e } catch (e: Exception) {
         logBug(e)
-        if (e is SyncFailed && e.code == 403) PairResult.Refused else PairResult.CantConnect
+        if (e is UpdateNeeded) PairResult.UpdateNeeded(e.desktop) else PairResult.CantConnect
+    }
+
+    private suspend fun pair(code: PairCode, network: StateFlow<Wifi?>, onDigits: (String) -> Unit): PairResult {
+        val key = withContext(Dispatchers.IO) { keys.get() ?: keys.create() }
+        withTimeoutOrNull(FIND_WIFI_MS) { network.filterNotNull().first() } ?: throw IOException("no Wi-Fi")
+        withContext(Dispatchers.IO) { SyncClient(key, code.desktop, CurrentWifi { network.value }, code.port) }.use { client ->
+            val (host, name) = try { meet(client, code) } catch (e: SyncFailed) { if (e.code == 403) return PairResult.CodeExpired else throw e }
+            onDigits(pairDigits(code.desktop, key.id, code.secret))
+            val paired = try { withTimeoutOrNull(PAIR_MS) { verdict(client) } } catch (e: SyncFailed) { if (e.code == 403) PairState.REFUSED else throw e }
+            if (paired == PairState.PAIRED) save(code, key.id, name, host)
+            return when (paired) { PairState.PAIRED -> PairResult.Paired; PairState.REFUSED -> PairResult.Refused; else -> PairResult.CantConnect }
+        }
+    }
+
+    /** What the desktop's user said. A dropped connection says nothing: the desktop may be saving the pairing right then. */
+    private suspend fun verdict(client: SyncClient): PairState {
+        while (true) {
+            val state = try { client.pairState() } catch (e: IOException) { if (e is SyncFailed || e is UpdateNeeded) throw e else PairState.WAITING }
+            if (state != PairState.WAITING) return state
+            delay(POLL_MS)
+        }
     }
 
     /** The first address of the code that answers, and the desktop's name. */

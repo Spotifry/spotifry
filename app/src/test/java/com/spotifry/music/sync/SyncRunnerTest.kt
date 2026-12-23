@@ -59,7 +59,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -81,7 +83,7 @@ private fun op(kind: String, key: String, new: String?, old: String? = null) = "
 /** The desktop's plan: [ops], and a copy that holds what they bring. */
 private fun plan(vararg ops: String, want: List<String> = emptyList(), assign: String = "{}", id: String = "s2"): String {
     val parsed = ops.map(::JSONObject)
-    val set = parsed.filter { !it.isNull("new") }.joinToString { """{"kind":"${it["kind"]}","key":"${it["key"]}","value":${JSONObject.wrap(it["new"]).let { v -> if (v is String) JSONObject.quote(v) else v.toString() }}}""" }
+    val set = parsed.filter { !it.isNull("new") }.joinToString { """{"kind":"${it["kind"]}","key":"${it["key"]}","value":${JSONObject.wrap(it["new"]).let { v -> if (v is String) JSONObject.quote(v) else "$v" }}}""" }
     val gone = parsed.filter { it.isNull("new") }.joinToString { """{"kind":"${it["kind"]}","key":"${it["key"]}"}""" }
     return """{"state":"apply","syncId":"$id","ops":[${ops.joinToString()}],"copy":{"set":[$set],"gone":[$gone]},"assign":$assign,"songs":[],"want":[${want.joinToString { "\"$it\"" }}]}"""
 }
@@ -136,6 +138,8 @@ class SyncRunnerTest {
         val got = CopyOnWriteArrayList<String>()
         val pictures = HashMap<String, ByteArray>()
         @Volatile var changed = false
+        /** Closes every connection before TLS. */
+        @Volatile var closed = false
         @Volatile var plan: (JSONObject) -> String = { SAME }
         /** Answers in place of the usual one, by "METHOD path". */
         @Volatile var instead: (String) -> MockResponse? = { null }
@@ -144,7 +148,11 @@ class SyncRunnerTest {
             val tls = HandshakeCertificates.Builder().heldCertificate(cert).addTrustedCertificate(phoneCert.certificate).build()
             useHttps(tls.sslSocketFactory(), false)
             requireClientAuth()
-            dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = answer(request) }
+            dispatcher = object : Dispatcher() {
+                // no path: a connection it only counts, closed before TLS
+                override fun dispatch(request: RecordedRequest) = if (request.path == null) MockResponse() else answer(request)
+                override fun peek() = MockResponse().setSocketPolicy(if (closed) SocketPolicy.DISCONNECT_AT_START else SocketPolicy.KEEP_OPEN)
+            }
             start(InetAddress.getByName(HOST), 0)
         }
         init { desktops += this }
@@ -370,6 +378,35 @@ class SyncRunnerTest {
         assertTrue(d.asked[1].getJSONObject("answer").getBoolean("remove"))
     }
 
+    /** Answers the first question while the next request is on its way, which then gets [reply]. */
+    private fun answeredLate(reply: String, after: String): Pair<Desktop, Phone> {
+        val d = Desktop(); val p = Phone(d)
+        d.plan = { ask("t1") }
+        p.open()
+        until("the question") { p.runner.view.value.asking != null }
+        val answered = CountDownLatch(1)
+        d.plan = { if (d.syncs == 2) { answered.await(20, TimeUnit.SECONDS); reply } else after }
+        p.runner.syncNow()
+        until("on its way") { d.syncs == 2 }
+        p.runner.answer(true)
+        answered.countDown()
+        until("the one after") { d.syncs == 3 && p.status == SyncStatus.Idle }
+        assertFalse(d.asked[1].has("answer"))
+        return d to p
+    }
+
+    @Test fun an_answer_during_a_request_goes_with_the_next() {
+        val (d, p) = answeredLate(ask("t1"), after = SAME)
+        assertEquals("t1", d.asked[2].getJSONObject("answer").getString("token"))
+        assertNull(p.runner.view.value.asking)
+    }
+
+    @Test fun a_late_answer_is_not_used_for_a_new_question() {
+        val (d, p) = answeredLate(ask("t2"), after = ask("t2"))
+        assertFalse(d.asked[2].has("answer"))
+        assertEquals("t2", p.runner.view.value.asking!!.token)
+    }
+
     @Test fun nothing_is_applied_while_reordering() {
         val d = Desktop(); val p = Phone(d)
         d.plan = { plan(op("note", "a", """{"text":"hi","editedAt":1}""")) }
@@ -489,6 +526,33 @@ class SyncRunnerTest {
         assertEquals(0, p.count("song_notes"))
     }
 
+    @Test fun leaving_during_the_apply_finishes_it() {
+        // the part outside the database waits for the main thread, so the apply can be caught halfway
+        Dispatchers.setMain(StandardTestDispatcher(time))
+        val d = Desktop(); val p = Phone(d)
+        d.plan = { plan(op("artist", "x", """{"name":"X","url":"u"}"""), op("note", "a", """{"text":"hi","editedAt":1}""")) }
+        val job = screen.launch { p.runner.whileOnScreen() }
+        time.runCurrent()
+        val end = System.nanoTime() + 20_000_000_000
+        while (p.count("sync_todo") == 0 && System.nanoTime() < end) Thread.sleep(5)
+        assertEquals(1, p.count("sync_todo"))
+        job.cancel()
+        assertFalse(job.isCompleted)
+        assertTrue(p.lock.isLocked)
+        until("left") { job.isCompleted }
+        assertFalse(p.lock.isLocked)
+        assertEquals(0, p.count("sync_todo"))
+        assertEquals(listOf("X"), p.settings.artists.value.map { it.name })
+        assertEquals(1, p.count("song_notes"))
+        assertEquals(BadgeSeen.ALL, p.settings.badgesSeen.value)
+        assertFalse("POST done" in d.log)
+        d.plan = { SAME }
+        p.open()
+        until("the next sync") { d.syncs == 2 && p.status == SyncStatus.Idle }
+        assertEquals("s2", d.asked[1].getString("syncId"))
+        assertEquals(emptyList<String>(), d.kinds(1))
+    }
+
     @Test fun applying_does_not_start_another_sync() {
         val d = Desktop(); val p = Phone(d)
         d.pictures[hash(COVER)] = COVER
@@ -589,6 +653,7 @@ class SyncRunnerTest {
         val wifi = p.wifi.value
         p.wifi.value = null
         p.open()
+        pass(3_100)
         until("no wifi") { p.status == SyncStatus.NoWifi }
         assertEquals("my-pc", p.runner.view.value.desktop)
         p.runner.syncNow()
@@ -596,6 +661,42 @@ class SyncRunnerTest {
         assertEquals(0, d.log.size)
         p.wifi.value = wifi
         until("synced") { p.status == SyncStatus.Idle && d.syncs == 1 }
+    }
+
+    private fun Phone.statuses() = CopyOnWriteArrayList<SyncStatus>().also { all -> background.launch(Dispatchers.Unconfined) { runner.view.collect { all.addIfAbsent(it.status) } } }
+
+    @Test fun opening_shows_no_false_status() {
+        val d = Desktop(); val p = Phone(d)
+        val wifi = p.wifi.value
+        // Android names the network a moment after it is asked
+        p.wifi.value = null
+        val first = p.statuses()
+        p.open()
+        pass(1_000)
+        assertEquals("my-pc", p.runner.view.value.desktop)
+        p.wifi.value = wifi
+        until("synced") { p.status == SyncStatus.Idle }
+        assertEquals(listOf(SyncStatus.Loading, SyncStatus.Syncing, SyncStatus.Idle), first.toList())
+        // Wi-Fi goes for a moment, then for longer
+        p.wifi.value = null
+        pass(2_900)
+        assertFalse(SyncStatus.NoWifi in first)
+        pass(200)
+        until("no wifi") { p.status == SyncStatus.NoWifi }
+        // back later: what was true then isn't shown again
+        p.leave()
+        p.wifi.value = wifi
+        p.open()
+        settle()
+        val again = p.statuses()
+        until("synced again") { d.syncs == 2 && p.status == SyncStatus.Idle }
+        assertFalse("$again", SyncStatus.NoWifi in again)
+
+        val q = Phone(d, paired = false)
+        val other = q.statuses()
+        q.open()
+        until("read") { q.status == SyncStatus.NotPaired }
+        assertEquals(listOf(SyncStatus.Loading, SyncStatus.NotPaired), other.toList())
     }
 
     @Test fun the_last_address_first_then_the_ones_found() {
@@ -686,16 +787,82 @@ class SyncRunnerTest {
         assertEquals("my-pc", p.runner.view.value.desktop)
     }
 
+    /** The Wi-Fi of before a drop: nothing goes through it any more. */
+    private class Gone(private val now: () -> Boolean) : SocketFactory() {
+        private fun real(): SocketFactory { if (now()) throw IOException("gone"); return getDefault() }
+        override fun createSocket(): Socket = real().createSocket()
+        override fun createSocket(host: String?, port: Int): Socket = real().createSocket(host, port)
+        override fun createSocket(host: String?, port: Int, from: InetAddress?, fromPort: Int): Socket = real().createSocket(host, port, from, fromPort)
+        override fun createSocket(host: InetAddress?, port: Int): Socket = real().createSocket(host, port)
+        override fun createSocket(host: InetAddress?, port: Int, from: InetAddress?, fromPort: Int): Socket = real().createSocket(host, port, from, fromPort)
+    }
+
+    @Test fun pairing_survives_a_short_drop() {
+        val drops = listOf<(Desktop, Phone, Boolean) -> Unit>(
+            { d, _, on -> d.instead = if (on) ({ if (it == "GET pair") MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) else null }) else states("paired") },
+            { d, _, on -> d.closed = on; if (!on) d.instead = states("paired") },
+            // Android gives the same Wi-Fi a new network when it comes back
+            { d, p, on -> if (on) p.wifi.value = null else { d.instead = states("paired"); p.wifi.value = Wifi(SocketFactory.getDefault()) {} } },
+        )
+        drops.forEachIndexed { i, drop ->
+            val d = Desktop(); val p = Phone(d, paired = false)
+            var gone = false
+            p.wifi.value = Wifi(Gone { gone }) {}
+            d.instead = states("waiting")
+            var digits = 0
+            val result = screen.async { p.runner.pair(code(d)) { digits++ } }
+            until("the first poll") { d.log.count { it == "GET pair" } == 1 }
+            quiet()
+            gone = i == 2
+            drop(d, p, true)
+            pass(1_100)
+            assertFalse("drop $i", result.isCompleted)
+            drop(d, p, false)
+            pass(1_100)
+            until("paired, drop $i") { result.isCompleted }
+            assertEquals("drop $i", PairResult.Paired, result.getCompleted())
+            assertEquals("my-pc", p.row()!!.name)
+            assertEquals(1, digits)
+        }
+    }
+
+    @Test fun pairing_gives_up_two_minutes_after_the_digits() {
+        val d = Desktop(); val p = Phone(d, paired = false)
+        d.instead = states("waiting")
+        var digits = 0
+        val result = screen.async { p.runner.pair(code(d)) { digits++ } }
+        until("the digits") { digits == 1 }
+        quiet()
+        d.closed = true
+        repeat(100) { settle(); time.advanceTimeBy(1_000); repeat(3) { settle(); Thread.sleep(5) } }
+        quiet()
+        assertFalse(result.isCompleted)
+        pass(21_000)
+        until("given up") { result.isCompleted }
+        assertEquals(PairResult.CantConnect, result.getCompleted())
+        assertNull(p.row())
+    }
+
     @Test fun refused_or_stopped_pairing_saves_nothing() {
         val d = Desktop(); val p = Phone(d, paired = false)
         fun result(): PairResult { val r = screen.async { p.runner.pair(code(d)) {} }; until("an answer") { r.isCompleted }; return r.getCompleted() }
         d.instead = states("refused")
         assertEquals(PairResult.Refused, result())
+        d.instead = { if (it == "GET pair") failing(403) else null }
+        assertEquals(PairResult.Refused, result())
+        d.instead = { if (it == "GET pair") failing(500) else null }
+        assertEquals(PairResult.CantConnect, result())
+        d.instead = states("nonsense")
+        assertEquals(PairResult.CantConnect, result())
+        for (step in listOf("POST pair", "GET pair")) for (desktop in listOf(true, false)) {
+            d.instead = { if (it == step) failing(426).setBody("""{"v":${if (desktop) 0 else 2}}""") else null }
+            assertEquals(PairResult.UpdateNeeded(desktop), result())
+        }
         var digits = 0
         d.instead = { if (it == "POST pair") failing(403) else null }
         val r = screen.async { p.runner.pair(code(d)) { digits++ } }
         until("refused") { r.isCompleted }
-        assertEquals(PairResult.Refused to 0, r.getCompleted() to digits)
+        assertEquals(PairResult.CodeExpired to 0, r.getCompleted() to digits)
         d.instead = { failing(500) }
         assertEquals(PairResult.CantConnect, result())
         p.keys.broken = true
