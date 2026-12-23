@@ -65,7 +65,7 @@ private fun goodKey(k: ItemKey): Boolean = fits(k.key) && when (k.kind) {
     "playlist", "order" -> UID.matches(k.key)
     "member" -> '/' in k.key && UID.matches(k.key.substringBefore('/')) && isSyncId(k.key.substringAfter('/'))
     in SONG_KEYED -> isSyncId(k.key)
-    "listen" -> k.key.toLongOrNull()?.toString() == k.key
+    "listen" -> k.key.toLongOrNull().let { isTime(it) && it.toString() == k.key }
     "profile" -> k.key == Settings.NAME || k.key == Settings.BIO || k.key == Settings.FRAME
     "artist", "artistName", "addOn", "station" -> k.key.isNotEmpty()
     else -> k == CLEARED
@@ -73,21 +73,19 @@ private fun goodKey(k: ItemKey): Boolean = fits(k.key) && when (k.kind) {
 
 /** [v] is parsed JSON, not null. */
 private fun goodValue(k: ItemKey, v: Any): Boolean {
-    if (!fits(v, maxText(k))) return false
     val o = v as? JSONObject
     fun f(name: String) = o?.opt(name)?.takeIf { it != JSONObject.NULL }
     fun count(name: String) = (f(name) as? Int)?.let { it >= 0 } == true
+    if (!fits(v, maxText(k)) || !timeFits(k, ::f)) return false
     return when (k.kind) {
-        "playlist" -> f("name") is String && f("createdAt").isWhole() && f("logoTint") is Boolean && f("nameStyle").isTextOrNull() && f("nameShow").isTextOrNull() &&
+        "playlist" -> f("name") is String && f("logoTint") is Boolean && f("nameStyle").isTextOrNull() && f("nameShow").isTextOrNull() &&
             f("cover").isHashOrNull() && f("nameLogo").isHashOrNull()
-        "member" -> f("addedAt").isWhole()
+        "member", "saved", "history" -> true // only a time
         "order" -> v is JSONArray && v.list().all { it is String && isSyncId(it) }
-        "saved" -> f("savedAt").isWhole()
-        "note" -> f("text") is String && f("editedAt").isWhole()
-        "play" -> count("count") && f("lastPlayedAt").isWhole()
+        "note" -> f("text") is String
+        "play" -> count("count")
         "listen" -> (f("songId") as? String)?.let(::isSyncId) == true && count("secondsHeard") && f("skipped") is Boolean
-        "history" -> f("playedAt").isWhole()
-        "cleared" -> f("id") is String && f("at").isWhole()
+        "cleared" -> f("id") is String
         "artist" -> f("name") is String && f("url") is String && f("thumbnailUrl").isTextOrNull()
         "artistName" -> f("style") is String && f("show").isTextOrNull() && f("logoFile").isHashOrNull() && f("tint").let { it == null || it is Boolean }
         "notSuggested" -> v == true
@@ -303,8 +301,10 @@ class SyncApply(
         private suspend fun listening(ops: List<SyncOp>) {
             val clear = ops.find { it.item == CLEARED && it.new != null }
             val marker = clearId(now.items[CLEARED])
-            // the listener cleared meanwhile: the next sync carries that
-            if (marker != clearId(sent.items[CLEARED]) || clear != null && marker != clearId(clear.old)) return
+            fun at(v: String?) = v?.let { JSONObject(it).getLong("at") }
+            val later = at(now.items[CLEARED])?.let { mine -> at(clear?.new)?.let { it > mine } } == true
+            // the listener cleared meanwhile: the next sync carries that, unless the desktop's clear is the later one
+            if (!later && (marker != clearId(sent.items[CLEARED]) || clear != null && marker != clearId(clear.old))) return
             var clearedTo = 0L
             clear?.new?.let(::JSONObject)?.let { clearedTo = it.getLong("at"); dao.clearUpTo(it.getString("id"), clearedTo) }
             // a row the clear just took counts as not there

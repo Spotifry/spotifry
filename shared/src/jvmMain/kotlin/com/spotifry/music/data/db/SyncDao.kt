@@ -16,7 +16,6 @@ import com.spotifry.music.data.sync.SyncLibrary
 import com.spotifry.music.data.sync.SyncOutside
 import com.spotifry.music.data.sync.differences
 import com.spotifry.music.data.sync.hasSyncDetails
-import com.spotifry.music.data.sync.isSyncId
 import com.spotifry.music.data.sync.songIds
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -191,7 +190,7 @@ abstract class SyncDao(private val db: AppDatabase) {
             ))
             if (item in found.leftOut) continue
             songs.forEach { found.put("member", "$uid/${it.songId}", mapOf("addedAt" to it.addedAt), song = it.songId) }
-            found.put("order", uid, songs.map { it.songId }.filter(::isSyncId))
+            found.put("order", uid, songs.map { it.songId }.filter { ItemKey("member", "$uid/$it") in found.items })
         }
         r.songs.filter { it.isSaved }.forEach { found.put("saved", it.id, mapOf("savedAt" to (it.savedAt ?: 0))) }
         r.notes.forEach { found.put("note", it.songId, mapOf("text" to it.text, "editedAt" to it.editedAt)) }

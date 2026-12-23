@@ -22,6 +22,16 @@ internal val SONG_KEYED = setOf("saved", "note", "trim", "play", "history", "not
 internal val LISTENING = setOf("play", "listen", "history")
 internal val CLEARED = ItemKey("cleared", "listening")
 
+/** The year 2100, in milliseconds. */
+private const val MAX_TIME = 4_102_444_800_000
+/** The field that holds a kind's time; a `listen` has it as its key. */
+private val TIME_FIELD = mapOf(
+    "playlist" to "createdAt", "member" to "addedAt", "saved" to "savedAt", "note" to "editedAt", "play" to "lastPlayedAt", "history" to "playedAt", "cleared" to "at",
+)
+internal fun isTime(v: Any?) = (v is Int || v is Long) && (v as Number).toLong() in 0..MAX_TIME
+/** True for a kind without a time. [field] reads the value. */
+internal fun timeFits(k: ItemKey, field: (String) -> Any?) = if (k.kind == "listen") isTime(k.key.toLongOrNull()) else TIME_FIELD[k.kind]?.let { isTime(field(it)) } ?: true
+
 /** Clears are compared by this only: the two devices may hold another time for the same one. */
 internal fun clearId(marker: String?) = marker?.let { JSONObject(it).getString("id") }
 
@@ -120,7 +130,8 @@ internal class FoundItems {
     fun put(kind: String, key: String, value: Any?, song: String? = key.takeIf { kind in SONG_KEYED }) {
         val k = ItemKey(kind, key)
         if (k in items || k in leftOut) return
-        if ((song == null || isSyncId(song)) && fits(key) && fits(value, maxText(k))) items[k] = canonical(value) else leftOut += k
+        val fits = (song == null || isSyncId(song)) && fits(key) && fits(value, maxText(k)) && timeFits(k) { (value as Map<*, *>)[it] }
+        if (fits) items[k] = canonical(value) else leftOut += k
     }
 
     /** A setting of its own: [value] is null when it has the wrong type. */

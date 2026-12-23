@@ -221,7 +221,7 @@ class SyncApplyTest {
 
     @Test fun apply_samples() = runBlocking<Unit> {
         val files = samples("apply_")
-        assertEquals(35, files.size)
+        assertEquals(36, files.size)
         val failed = files.mapNotNull { f -> runCatching { case(f.name, f.readText()) }.exceptionOrNull() }
         assertEquals(emptyList<Throwable>(), failed)
     }
@@ -616,6 +616,84 @@ class SyncApplyTest {
         assertEquals(mine, library().items)
         assertEquals("the copy still is applied", want.size.toLong() to 1L, count("sync_copy") to count("sync_state WHERE syncId = 's2'"))
         assertEquals(setOf(CLEARED, key("history", B)), changes().set.keys)
+    }
+
+    @Test fun a_later_clear_from_the_desktop_wins() = runBlocking<Unit> {
+        dao.clearListening("a".repeat(32), 1); listening(); synced()
+        val sent = library()
+        dao.clearListening("b".repeat(32), 20)
+        listOf(A to 30L, B to 50L).forEach { (s, at) -> db.history().record(s, at); db.listens().insert(ListenEntity(at, s, 40)); dao.put(PlayCountEntity(s, 1, at)) }
+        val want = mapOf(marker('c', 40), item("history", C, mapOf("playedAt" to 90)))
+        on.sync.apply(answer(sent, want), sent, emptyMap())
+        // A was played 3 times before and once since the clear here: never below 0
+        val b = library().items.filterKeys { it.key == B || it.key == "50" }
+        assertEquals(3, b.size)
+        assertEquals(want + b, library().items)
+        assertEquals(b.keys, changes().set.keys)
+    }
+
+    @Test fun a_clear_here_with_the_same_or_a_later_time_stays() = runBlocking<Unit> {
+        // null: no marker here any more, so no time to be later than
+        for (at in listOf(40L, 41L, null)) {
+            load(emptyMap()); dao.clearListening("a".repeat(32), 1); listening(); synced()
+            val sent = library()
+            if (at == null) sql("DELETE FROM sync_cleared") else dao.clearListening("b".repeat(32), at)
+            db.history().record(B, 10); dao.put(PlayCountEntity(B, 1, 10))
+            val mine = library().items
+            on.sync.apply(answer(sent, mapOf(marker('c', 40), item("play", A, mapOf("count" to 9, "lastPlayedAt" to 90)), item("history", C, mapOf("playedAt" to 90)))), sent, emptyMap())
+            assertEquals("$at", mine, library().items)
+        }
+    }
+
+    private val lastTime = 4_102_444_800_000
+    /** One item of each kind with a time. */
+    private fun timed(at: Long) = mapOf(
+        item("playlist", UID, mapOf("name" to "P", "createdAt" to at, "logoTint" to true)), member(A, at), item("order", UID, listOf(A)), item("saved", A, mapOf("savedAt" to at)),
+        item("note", A, mapOf("text" to "n", "editedAt" to at)), item("play", A, mapOf("count" to 1, "lastPlayedAt" to at)), item("history", A, mapOf("playedAt" to at)),
+        marker('c', at), item("listen", "$at", mapOf("songId" to A, "secondsHeard" to 40, "skipped" to false)),
+    )
+
+    @Test fun a_time_out_of_range_refuses_the_message() = runBlocking<Unit> {
+        for (at in listOf(0, lastTime)) {
+            load(emptyMap())
+            on.sync.apply(answer(library(), timed(at)), library(), emptyMap())
+            assertEquals(timed(at) - key("saved", A), library().items)
+        }
+        for (at in listOf(-1, lastTime + 1)) for ((k, v) in timed(at)) {
+            if (k.kind == "order") continue
+            val tries = listOf<() -> Unit>({ reply(listOf(SyncOp(k, null, v))) }, { reply(listOf(SyncOp(k, v, null))) }, { reply(emptyList(), set = mapOf(k to v)) }) +
+                if (k.kind == "listen") listOf { reply(emptyList(), gone = listOf(k)) } else emptyList()
+            for (t in tries) assertTrue("${k.kind} $at", runCatching(t).exceptionOrNull() is BadReply)
+        }
+    }
+
+    @Test fun an_own_item_with_an_odd_time_is_left_out() = runBlocking<Unit> {
+        for (at in listOf(-1, lastTime + 1)) {
+            load(emptyMap())
+            val id = playlist(A)
+            songs(A); db.songs().markSaved(A, "/f/a", null, 5)
+            db.notes().put(SongNoteEntity(A, "n", 5)); dao.clearListening("a".repeat(32), 1); listening()
+            synced()
+            sql("UPDATE playlists SET createdAt = $at WHERE id = $id"); sql("UPDATE songs SET savedAt = $at"); sql("UPDATE song_notes SET editedAt = $at")
+            sql("UPDATE plays SET lastPlayedAt = $at"); sql("UPDATE history SET playedAt = $at"); sql("UPDATE sync_cleared SET at = $at"); sql("UPDATE listens SET startedAt = $at")
+            db.notes().put(SongNoteEntity(B, "good", 6))
+            assertEquals(setOf(key("note", B)), library().items.keys)
+            assertEquals(setOf(key("note", B)) to emptySet<ItemKey>(), news().let { it.first.keys to it.second })
+        }
+    }
+
+    @Test fun a_member_with_an_odd_time_is_not_in_the_order() = runBlocking<Unit> {
+        val id = playlist(A, B, C)
+        sql("UPDATE playlist_songs SET addedAt = -1 WHERE songId = '$B'")
+        val here = library().items
+        assertEquals(canonical(listOf(A, C)), here[key("order", UID)])
+        assertEquals(setOf("$UID/$A", "$UID/$C"), here.keys.filter { it.kind == "member" }.map { it.key }.toSet())
+        // the rest of the order still syncs, and the song stays
+        synced()
+        val sent = library()
+        on.sync.apply(answer(sent, sent.items + item("order", UID, listOf(C, A))), sent, emptyMap())
+        assertEquals(listOf(C, A, B), songsOf(id))
+        assertEquals(NOTHING, news())
     }
 
     @Test fun clear_keeps_what_came_after() = runBlocking<Unit> {
