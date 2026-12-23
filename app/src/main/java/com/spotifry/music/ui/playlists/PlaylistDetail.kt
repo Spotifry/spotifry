@@ -2,6 +2,7 @@ package com.spotifry.music.ui.playlists
 
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.coroutineScope
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -130,9 +131,9 @@ fun PlaylistDetailScreen(
     var left by remember(id) { mutableStateOf(false) }
     // gone from elsewhere. Resumed only: a page already sliding away must not pop the one under it
     if (read && playlist == null && !left) LifecycleResumeEffect(id) {
-        left = true
-        onBack()
-        onPauseOrDispose {}
+        // the list can lag behind a write (a playlist just created), so ask the database before leaving
+        val check = lifecycle.coroutineScope.launch { if (!vm.exists(id)) { left = true; onBack() } }
+        onPauseOrDispose { check.cancel() }
     }
     val covers by vm.covers.collectAsStateWithLifecycle()
     val coverPath = playlistCoverPath(playlist)

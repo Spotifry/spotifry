@@ -105,6 +105,26 @@ class PlaylistCoverUiTest {
         compose.runOnIdle { assert(backs == 1) { "left $backs times" } }
     }
 
+    @Test fun aPlaylistTheListHasNotCaughtUpWithStaysOpen() {
+        compose.waitUntil(5_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); vm.playlists.value.isNotEmpty() }
+        // without Room's insert trigger the list is not told about the new row, until the rename below
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER room_table_modification_trigger_playlists_INSERT")
+        db.openHelper.writableDatabase.execSQL("INSERT INTO playlists (id, name, createdAt, logoTint, nameShow) VALUES (99, 'Just made', 0, 0, 'text')")
+        var backs = 0
+        compose.setContent { MusicTheme { PlaylistDetailScreen(vm, 99, { backs++ }, { _, _ -> }, 0.dp) } }
+        compose.waitForIdle()
+        Thread.sleep(500)
+        compose.runOnIdle {
+            assert(vm.playlists.value.none { it.id == 99L }) { "the list caught up, so this proves nothing" }
+            assert(backs == 0) { "left a playlist that exists" }
+        }
+        runBlocking { db.playlists().rename(99, "Caught up") }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Caught up") > 0 }
+        runBlocking { db.playlists().delete(99) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextCount("Caught up") == 0 && backs > 0 }
+        compose.runOnIdle { assert(backs == 1) { "left $backs times" } }
+    }
+
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTextCount(t: String) =
         onAllNodesWithText(t).fetchSemanticsNodes().size
 }

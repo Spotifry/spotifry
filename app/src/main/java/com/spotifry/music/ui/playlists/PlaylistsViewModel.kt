@@ -50,6 +50,9 @@ class PlaylistsViewModel(
         }
     }
 
+    /** Asks the database: [playlists] can be behind it. */
+    suspend fun exists(playlistId: Long): Boolean = dao.byId(playlistId) != null
+
     fun orderOf(playlistId: Long): PlaylistOrder = orders.get(playlistId)
     fun setOrder(playlistId: Long, order: PlaylistOrder) = orders.set(playlistId, order)
 
