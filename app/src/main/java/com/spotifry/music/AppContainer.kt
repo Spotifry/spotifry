@@ -15,6 +15,7 @@ import com.spotifry.music.data.source.NewPipeSource
 import com.spotifry.music.data.source.Song
 import com.spotifry.music.player.PlaybackEvents
 import com.spotifry.music.player.PlayerController
+import com.spotifry.music.sync.wifi
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -159,7 +160,18 @@ class AppContainer(private val context: Context) {
     )
     private val connectivity = context.getSystemService(android.net.ConnectivityManager::class.java)
     val restoreQueue = com.spotifry.music.data.RestoreQueue(context.getSharedPreferences("restore_pending", Context.MODE_PRIVATE), db.songs(), downloads::save, { connectivity.isActiveNetworkMetered })
-    val backups = com.spotifry.music.data.Backups(db.backup(), prefs, context.getSharedPreferences("trims", Context.MODE_PRIVATE), restoreQueue, BuildConfig.VERSION_NAME, covers = java.io.File(context.filesDir, "playlist_covers"), playlistLogos = java.io.File(context.filesDir, "playlist_logos"), artistLogos = java.io.File(context.filesDir, "artist_logos"))
+    private val trimPrefs = context.getSharedPreferences("trims", Context.MODE_PRIVATE)
+    private val playlistCovers = java.io.File(context.filesDir, "playlist_covers")
+    private val playlistLogos = java.io.File(context.filesDir, "playlist_logos")
+    private val pickedArtistLogos = java.io.File(context.filesDir, "artist_logos")
+    private val syncLock = kotlinx.coroutines.sync.Mutex()
+    val backups = com.spotifry.music.data.Backups(db.backup(), prefs, trimPrefs, restoreQueue, BuildConfig.VERSION_NAME, covers = playlistCovers, playlistLogos = playlistLogos, artistLogos = pickedArtistLogos, lock = syncLock)
+    val sync = com.spotifry.music.sync.SyncRunner(
+        db, com.spotifry.music.data.sync.SyncOutside(prefs.asPrefs(), trimPrefs.asPrefs(), playlistCovers, playlistLogos, pickedArtistLogos), restoreQueue, settings, radioFavourites,
+        prefs, trimPrefs, syncLock, connectivity.wifi(),
+        // Android 7.0 has no name of its own to give
+        phoneName = { android.provider.Settings.Global.getString(context.contentResolver, android.provider.Settings.Global.DEVICE_NAME)?.ifBlank { null } ?: android.os.Build.MODEL },
+    )
 
     /** Data saver is on and the phone is on mobile data (or any connection that counts data). */
     fun streamLow(): Boolean = settings.dataSaver.value && connectivity.isActiveNetworkMetered

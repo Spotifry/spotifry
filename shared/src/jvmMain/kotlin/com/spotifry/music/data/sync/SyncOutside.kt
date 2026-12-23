@@ -21,6 +21,12 @@ private const val NOT_READ = "?"
 /** In both settings files since the last first sync was made. A file without it was lost or replaced, so what it lacks was not removed. */
 const val SYNC_STAMP = "sync_stamp"
 
+private val SYNC_SETTINGS = setOf(
+    Settings.NAME, Settings.BIO, Settings.FRAME, Settings.ARTISTS, Settings.ARTIST_NAMES, Settings.NOT_SUGGESTED, Settings.ADD_ONS, Settings.RADIO_FAVOURITES,
+)
+/** Whether [SyncOutside.read] looks at this key of the "app" settings. */
+fun isSyncSetting(key: String) = key in SYNC_SETTINGS || key.startsWith(Settings.LYRICS_SHIFT) || key.startsWith(Settings.LYRICS_PICK)
+
 /** The part of the library kept outside music.db. Stored text is read raw, so values from a newer app survive. */
 class SyncOutside(private val app: Prefs, private val trims: Prefs, internal val playlistCovers: File, internal val playlistLogos: File, internal val artistLogos: File) {
     private val hashes = ConcurrentHashMap<String, String>()

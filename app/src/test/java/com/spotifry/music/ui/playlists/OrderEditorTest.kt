@@ -44,4 +44,12 @@ class OrderEditorTest {
         compose.setContent { MusicTheme { OrderEditor(songs, 0.dp) {} } }
         compose.onNodeWithText("With TalkBack, use Move up and Move down", substring = true).assertExists()
     }
+
+    @Test fun syncIsHeldWhileTheEditorIsOpen() {
+        var held = 0
+        val open = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent { MusicTheme { if (open.value) OrderEditor(songs, 0.dp, { held++; AutoCloseable { held-- } }) {} } }
+        compose.runOnIdle { assertEquals(1, held); open.value = false }
+        compose.runOnIdle { assertEquals(0, held) }
+    }
 }

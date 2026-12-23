@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.File
@@ -57,6 +59,8 @@ class Backups(
     /** Where playlist and favourite-artist name logos are kept; null (desktop): logos are neither saved nor restored. */
     private val playlistLogos: File? = null,
     private val artistLogos: File? = null,
+    /** Shared with Wi-Fi sync, so a restore and a sync never overlap. */
+    private val lock: Mutex = Mutex(),
 ) {
     suspend fun build(): BackupFile {
         fun here(id: String) = !id.startsWith(LOCAL_PREFIX)
@@ -91,10 +95,10 @@ class Backups(
      * a [BackupPartlyApplied]. Restart the app after a success, and not after a failure: the running app shows the merged
      * library by itself and goes on with its old settings. Returns how many settings were left out.
      */
-    suspend fun restore(b: BackupFile): Int {
+    suspend fun restore(b: BackupFile): Int = lock.withLock {
         val ids = dao.merge(b)
         try { applyTheRest(b, ids) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { throw BackupPartlyApplied(e) }
-        return unusableSettings(b).size
+        unusableSettings(b).size
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -29,6 +29,8 @@ class PlaylistsViewModel(
     private val orders: PlaylistOrders = PlaylistOrders(),
     private val coverFiles: com.spotifry.music.data.PlaylistCovers? = null,
     private val nameLogos: com.spotifry.music.data.NameLogos? = null,
+    /** Keeps Wi-Fi sync from changing anything while an order is edited. */
+    val holdSync: () -> AutoCloseable = { AutoCloseable {} },
 ) : ViewModel() {
     /** False until the list has been read, so an empty [playlists] says nothing yet. */
     val playlistsRead = MutableStateFlow(false)

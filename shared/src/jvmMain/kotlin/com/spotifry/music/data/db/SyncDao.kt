@@ -25,8 +25,8 @@ data class SyncCopyRow(val kind: String, val key: String, val value: String)
 data class SyncPlaylistRow(val uid: String, val localId: Long)
 data class SyncLocalRow(val uid: String, val count: Int)
 data class SyncClearedRow(val id: String, val at: Long)
-/** The two key ids, in hex. Not a data class: its text would show them. */
-class SyncPairRow(val desktop: String?, val phoneKey: String?)
+/** [desktop] and [phoneKey] are key ids, in hex; [name] and [address] are the desktop's. Not a data class: its text would show them. */
+class SyncPairRow(val desktop: String?, val phoneKey: String?, val name: String?, val address: String?, val syncId: String?, val lastAt: Long?)
 
 /** Everything one comparison needs from music.db, read together. */
 class SyncRead(
@@ -45,9 +45,11 @@ abstract class SyncDao(private val db: AppDatabase) {
     @SkipQueryVerification @Query("SELECT id, at FROM sync_cleared LIMIT 1") protected abstract suspend fun clearedRow(): SyncClearedRow?
 
     /** Null on a phone that isn't paired. */
-    @SkipQueryVerification @Query("SELECT desktop, phoneKey FROM sync_state LIMIT 1") abstract suspend fun pair(): SyncPairRow?
+    @SkipQueryVerification @Query("SELECT desktop, phoneKey, name, address, syncId, lastAt FROM sync_state LIMIT 1") abstract suspend fun pair(): SyncPairRow?
     @SkipQueryVerification @Query("INSERT INTO sync_state (id, desktop, phoneKey, name, address) VALUES (1, :desktop, :phoneKey, :name, :address)")
     abstract suspend fun putPair(desktop: String, phoneKey: String, name: String, address: String)
+    @SkipQueryVerification @Query("UPDATE sync_state SET address = :address") abstract suspend fun putAddress(address: String)
+    @SkipQueryVerification @Query("UPDATE sync_state SET lastAt = :at") abstract suspend fun putLastAt(at: Long)
 
     @SkipQueryVerification @Query("DELETE FROM sync_state") protected abstract suspend fun dropState()
     @SkipQueryVerification @Query("DELETE FROM sync_copy") protected abstract suspend fun dropCopy()

@@ -7,6 +7,7 @@ import com.spotifry.music.data.source.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.sync.Mutex
 
 /** The phone's SharedPreferences as the shared code's [Prefs]. */
 class AndroidPrefs(private val sp: SharedPreferences) : Prefs {
@@ -44,5 +45,5 @@ fun RestoreQueue(
 ) = RestoreQueue(prefs.asPrefs(), songs, save, metered, scope)
 fun Backups(
     dao: BackupDao, app: SharedPreferences, trims: SharedPreferences, waiting: RestoreQueue, appVersion: String,
-    now: () -> Long = System::currentTimeMillis, covers: java.io.File? = null, playlistLogos: java.io.File? = null, artistLogos: java.io.File? = null,
-) = Backups(dao, app.asPrefs(), trims.asPrefs(), waiting, appVersion, now, covers, playlistLogos, artistLogos)
+    now: () -> Long = System::currentTimeMillis, covers: java.io.File? = null, playlistLogos: java.io.File? = null, artistLogos: java.io.File? = null, lock: Mutex = Mutex(),
+) = Backups(dao, app.asPrefs(), trims.asPrefs(), waiting, appVersion, now, covers, playlistLogos, artistLogos, lock)

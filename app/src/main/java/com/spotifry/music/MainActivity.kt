@@ -1,6 +1,9 @@
 package com.spotifry.music
 
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -213,6 +216,7 @@ class MainActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         val container = (application as MusicApp).container
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.STARTED) { container.sync.whileOnScreen() } }
         setContent {
             val theme by container.settings.theme.collectAsStateWithLifecycle()
             val accent by container.settings.accent.collectAsStateWithLifecycle()
@@ -269,7 +273,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val playlistCovers = remember { com.spotifry.music.data.PlaylistCovers(java.io.File(c.filesDir, "playlist_covers")) }
     val profilePictures = remember { com.spotifry.music.data.ProfilePictures(java.io.File(c.filesDir, "profile")) }
     val profileVm: com.spotifry.music.ui.profile.ProfileViewModel = viewModel(factory = viewModelFactory { initializer { com.spotifry.music.ui.profile.ProfileViewModel(c.db.listens(), c.db.songs(), c.db.playlists(), c.settings) } })
-    val plVm: PlaylistsViewModel = viewModel(factory = viewModelFactory { initializer { PlaylistsViewModel(c.db.playlists(), c.db.songs(), c.player, com.spotifry.music.data.PlaylistOrders(c.prefs), playlistCovers, com.spotifry.music.data.NameLogos(java.io.File(c.filesDir, "playlist_logos"))) } })
+    val plVm: PlaylistsViewModel = viewModel(factory = viewModelFactory { initializer { PlaylistsViewModel(c.db.playlists(), c.db.songs(), c.player, com.spotifry.music.data.PlaylistOrders(c.prefs), playlistCovers, com.spotifry.music.data.NameLogos(java.io.File(c.filesDir, "playlist_logos")), c.sync::hold) } })
     val listeningRow: com.spotifry.music.ui.listening.ListeningRowViewModel = viewModel(factory = viewModelFactory { initializer { com.spotifry.music.ui.listening.ListeningRowViewModel(c.db.listens()) } })
     val settingsVm: SettingsViewModel = viewModel(factory = viewModelFactory { initializer {
         SettingsViewModel(c.settings, c.recentSearches, c.db.sync(), c.db.songs(), java.io.File(c.filesDir, "songs"), c.imageClient.cache, c.songCache, c.resolver::clear, appContext.getDatabasePath("music.db").parentFile, c::setFanartKey, c.addOns)

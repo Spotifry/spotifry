@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -188,7 +189,7 @@ fun PlaylistDetailScreen(
         if (editing && list != null) {
             // always edits your own order, whatever order is showing
             val own by remember(id) { vm.songsOf(id) }.collectAsStateWithLifecycle(null)
-            own?.let { OrderEditor(it, bottomInset) { ids -> vm.saveOrder(id, ids); order = PlaylistOrder.CUSTOM; editing = false } }
+            own?.let { OrderEditor(it, bottomInset, vm.holdSync) { ids -> vm.saveOrder(id, ids); order = PlaylistOrder.CUSTOM; editing = false } }
         } else PlaylistDetailContent(
             name, list.orEmpty(), query, { query = it }, order,
             onOrder = { vm.setOrder(id, it); order = it },
@@ -436,7 +437,8 @@ private fun OrderButton(order: PlaylistOrder, onOrder: (PlaylistOrder) -> Unit, 
 
 /** Hold a song (or its handle) and drag it; the list scrolls by itself near the edges. Done or back saves. */
 @Composable
-internal fun OrderEditor(songs: List<SongEntity>, bottomInset: Dp, onDone: (List<String>) -> Unit) {
+internal fun OrderEditor(songs: List<SongEntity>, bottomInset: Dp, hold: () -> AutoCloseable = { AutoCloseable {} }, onDone: (List<String>) -> Unit) {
+    DisposableEffect(Unit) { val held = hold(); onDispose { held.close() } }
     var list by remember(songs) { mutableStateOf(songs) }
     val listState = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(listState) { from, to ->
