@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -55,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -100,8 +102,11 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeView
 import com.journeyapps.barcodescanner.CameraPreview
@@ -119,14 +124,19 @@ import com.spotifry.music.sync.SyncStatus
 import com.spotifry.music.sync.SyncView
 import com.spotifry.music.ui.Icons
 import com.spotifry.music.ui.theme.AlwaysDark
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val UNREACHABLE = "Can't reach your computer. Check that Spotifry is open there, both are on the same Wi-Fi, and its firewall allows port $SYNC_PORT."
 private const val NOT_A_CODE = "That isn't a pairing code."
 /** Far longer than any code; a whole copied book would freeze the text field. */
 private const val MAX_PASTE = 4_000
+/** A question takes no tap for this long: a double tap was meant for what was there before. */
+private const val NO_TAP_MS = 500L
 
 internal class SyncActions(
-    val pair: suspend (PairCode, (String) -> Unit) -> PairResult, val syncNow: () -> Unit, val answer: (Boolean) -> Unit,
+    val pair: suspend (PairCode, (String) -> Unit) -> PairResult, val syncNow: () -> Unit, val answer: (String, Boolean) -> Unit,
     val unpair: () -> Unit, val update: () -> Unit, val turnOn: (AddOn) -> Unit, val keepOff: (AddOn) -> Unit,
 )
 
@@ -151,42 +161,66 @@ private sealed interface PairStep {
     /** How to pair, also when it is paired already. */
     data object Offer : PairStep
     class NoCamera(val why: CameraProblem) : PairStep
-    class Pairing(val code: PairCode) : PairStep
+    data object Pairing : PairStep
     class Failed(val result: PairResult) : PairStep
 }
 
-/** Nothing here is saved: the code and the digits may not reach the disk, so after a rotation pairing starts again. */
+/** Keeps a pairing through a rotation, in memory only: the code, the digits and the pasted text may not reach the disk. */
+private class PairFlow : ViewModel() {
+    var step by mutableStateOf<PairStep>(PairStep.Overview)
+        private set
+    var digits by mutableStateOf<String?>(null)
+        private set
+    var scanning by mutableStateOf(false)
+    /** Null while the paste sheet is closed. */
+    var pasted by mutableStateOf<String?>(null)
+    private var job: Job? = null
+
+    /** Leaving a pairing cancels it. */
+    fun go(to: PairStep) { job?.cancel(); digits = null; step = to }
+
+    fun pair(code: PairCode, run: suspend (PairCode, (String) -> Unit) -> PairResult) {
+        leave()
+        step = PairStep.Pairing
+        job = viewModelScope.launch {
+            val result = run(code) { digits = it }
+            digits = null
+            step = if (result == PairResult.Paired) PairStep.Overview else PairStep.Failed(result)
+        }
+    }
+
+    fun leave() { go(PairStep.Overview); scanning = false; pasted = null }
+}
+
 @Composable
 internal fun SyncPage(
     view: SyncView, newAddOns: List<AddOn>, backup: BackupActions, actions: SyncActions, onBack: () -> Unit, bottomInset: Dp,
     scanner: Scanner = { modifier, onText, onFail -> CameraScanner(modifier, onText, onFail) },
 ) {
     val context = LocalContext.current
-    var step by remember { mutableStateOf<PairStep>(PairStep.Overview) }
-    var digits by remember { mutableStateOf<String?>(null) }
-    var scanning by remember { mutableStateOf(false) }
-    var pasting by remember { mutableStateOf(false) }
+    val activity = LocalActivity.current
+    val flow = viewModel { PairFlow() }
+    val step = flow.step
     var unpairing by remember { mutableStateOf(false) }
-    var closedQuestion by remember { mutableStateOf<String?>(null) }
+    var asked by remember { mutableStateOf<String?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    // one that comes while another is open waits for Choose: nobody has read its numbers
+    val token = view.asking?.token
+    if (token != asked) { choosing = token != null && !choosing; asked = token }
 
-    fun openCamera() { if (step is PairStep.NoCamera) step = if (view.desktop == null) PairStep.Overview else PairStep.Offer; scanning = true }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) openCamera() else step = PairStep.NoCamera(CameraProblem.REFUSED) }
+    DisposableEffect(flow) { onDispose { if (activity?.isChangingConfigurations != true) flow.leave() } }
+
+    fun openCamera() { if (flow.step is PairStep.NoCamera) flow.go(if (view.desktop == null) PairStep.Overview else PairStep.Offer); flow.scanning = true }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) openCamera() else flow.go(PairStep.NoCamera(CameraProblem.REFUSED)) }
     fun scan() = when {
-        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) -> step = PairStep.NoCamera(CameraProblem.MISSING)
+        !context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) -> flow.go(PairStep.NoCamera(CameraProblem.MISSING))
         context.mayUseCamera() -> openCamera()
         else -> ask.launch(Manifest.permission.CAMERA)
     }
-    fun paste() { pasting = true }
-    fun pair(code: PairCode) { scanning = false; pasting = false; digits = null; step = PairStep.Pairing(code) }
+    fun paste() { flow.pasted = "" }
+    fun pair(code: PairCode) = flow.pair(code, actions.pair)
 
-    // leaving the step or the page cancels it
-    (step as? PairStep.Pairing)?.let { now ->
-        LaunchedEffect(now) {
-            val result = actions.pair(now.code) { digits = it }
-            step = if (result == PairResult.Paired) PairStep.Overview else PairStep.Failed(result)
-        }
-    }
-    BackHandler(step != PairStep.Overview) { step = PairStep.Overview }
+    BackHandler(step != PairStep.Overview) { flow.go(PairStep.Overview) }
     // allowed in the phone's settings meanwhile
     if ((step as? PairStep.NoCamera)?.why == CameraProblem.REFUSED) LifecycleResumeEffect(Unit) {
         if (context.mayUseCamera()) openCamera()
@@ -194,24 +228,24 @@ internal fun SyncPage(
     }
 
     val offer = step == PairStep.Offer || step == PairStep.Overview && view.desktop == null && view.status == SyncStatus.NotPaired
-    val shown = digits?.takeIf { step is PairStep.Pairing }
+    val shown = flow.digits
     val title = if (shown != null) "Compare the digits" else if (step is PairStep.NoCamera) "Scan the code" else "Sync"
     val getCode = listOf(CardButton("Scan a new code", true, Icons.Camera, ::scan), CardButton("Paste a code", onClick = ::paste))
-    val card = when (val s = step) {
-        is PairStep.Pairing -> Card(Icons.Link, Tone.BUSY, "Connecting to your computer", "Keep Spotifry open there.", busy = true, listOf(CardButton("Cancel") { step = PairStep.Overview }))
-        is PairStep.Failed -> failedCard(s.result, getCode, actions)
-        is PairStep.NoCamera -> noCameraCard(s.why, ::paste, ::scan) {
+    val card = when (step) {
+        PairStep.Pairing -> Card(Icons.Link, Tone.BUSY, "Connecting to your computer", "Keep Spotifry open there.", busy = true, listOf(CardButton("Cancel") { flow.go(PairStep.Overview) }))
+        is PairStep.Failed -> failedCard(step.result, getCode, actions)
+        is PairStep.NoCamera -> noCameraCard(step.why, ::paste, ::scan) {
             runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) }
         }
         else -> if (offer) Card(Icons.Link, Tone.OFF, "Sync with your computer", "Keeps playlists, notes and listening history the same on both, over your Wi-Fi.")
-            else statusCard(view, actions, onChoose = { closedQuestion = null }, onPairAgain = { step = PairStep.Offer })
+            else statusCard(view, actions, onChoose = { choosing = true }, onPairAgain = { flow.go(PairStep.Offer) })
     }
 
     // a page with another title starts at its top
     key(title) {
         Box(Modifier.semantics { paneTitle = title }) {
-            Page(title, { if (step == PairStep.Overview) onBack() else step = PairStep.Overview }, bottomInset) {
-                if (shown != null) Digits(shown) { step = PairStep.Overview }
+            Page(title, { if (step == PairStep.Overview) onBack() else flow.go(PairStep.Overview) }, bottomInset) {
+                if (shown != null) Digits(shown) { flow.go(PairStep.Overview) }
                 else {
                     if (card != null) StatusCard(card)
                     if (offer) {
@@ -237,16 +271,21 @@ internal fun SyncPage(
         }
     }
 
-    if (scanning) ScanPage(scanner, onCode = ::pair, onFail = { scanning = false; step = PairStep.NoCamera(CameraProblem.FAILED) }, onPaste = { scanning = false; pasting = true }) { scanning = false }
-    if (pasting) PasteSheet(::pair) { pasting = false }
+    if (flow.scanning) ScanPage(scanner, onCode = ::pair, onFail = { flow.scanning = false; flow.go(PairStep.NoCamera(CameraProblem.FAILED)) }, onPaste = { flow.scanning = false; paste() }) { flow.scanning = false }
+    flow.pasted?.let { text -> PasteSheet(text, { flow.pasted = it }, ::pair) { flow.pasted = null } }
     if (step == PairStep.Overview) {
         val question = view.asking
         val desktop = view.desktop ?: "your computer"
         val new = newAddOns.firstOrNull()
+        val unpair = unpairing && view.desktop != null
+        val open: Any? = if (unpair) Unit else if (question != null) token.takeIf { choosing } else new?.base
+        var ready by remember(open) { mutableStateOf(false) }
+        LaunchedEffect(open) { delay(NO_TAP_MS); ready = true }
+        fun tap(act: () -> Unit) { if (ready) act() }
         when {
-            unpairing && view.desktop != null -> UnpairDialog(desktop, { unpairing = false; actions.unpair() }) { unpairing = false }
-            question != null -> if (question.token != closedQuestion) RemovalDialog(question, desktop, actions.answer) { closedQuestion = question.token }
-            new != null -> AddOnDialog(new, desktop, { actions.turnOn(new) }) { actions.keepOff(new) }
+            unpair -> UnpairDialog(desktop, { tap { unpairing = false; actions.unpair() } }) { tap { unpairing = false } }
+            question != null -> if (choosing) RemovalDialog(question, desktop, { tap { actions.answer(question.token, it) } }) { tap { choosing = false } }
+            new != null -> AddOnDialog(new, desktop, { tap { actions.turnOn(new) } }) { tap { actions.keepOff(new) } }
         }
     }
 }
@@ -404,12 +443,11 @@ private fun Digits(digits: String, onCancel: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PasteSheet(onCode: (PairCode) -> Unit, onClose: () -> Unit) {
+private fun PasteSheet(text: String, onText: (String) -> Unit, onCode: (PairCode) -> Unit, onClose: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
-    var text by remember { mutableStateOf("") }
     var wrong by remember { mutableStateOf(false) }
-    fun set(new: String) { text = new.take(MAX_PASTE).trim(); wrong = false }
+    fun set(new: String) { onText(new.take(MAX_PASTE).trim()); wrong = false }
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = scheme.surface, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 24.dp)) {
             Text("Paste a code", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)

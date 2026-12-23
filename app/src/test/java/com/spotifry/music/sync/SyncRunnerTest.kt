@@ -342,7 +342,7 @@ class SyncRunnerTest {
             assertEquals(1, d.syncs)
             // made after the question: the read sent with the answer has it, and only that one may be compared with
             runBlocking { p.db.playlists().create("Later") }
-            p.runner.answer(remove)
+            p.runner.answer("t1", remove)
             assertNull(p.runner.view.value.asking)
             until("answered") { "POST done" in d.log && p.status == SyncStatus.Idle }
             assertEquals("""{"token":"t1","remove":$remove}""".let(::JSONObject).toString(), d.asked[1].getJSONObject("answer").toString())
@@ -357,7 +357,7 @@ class SyncRunnerTest {
         d.plan = { ask("t${d.syncs}") }
         p.open()
         until("the question") { p.runner.view.value.asking?.token == "t1" }
-        p.runner.answer(true)
+        p.runner.answer("t1", true)
         until("asked again") { p.runner.view.value.asking?.token == "t2" }
         p.runner.syncNow()
         until("third") { p.runner.view.value.asking?.token == "t3" }
@@ -370,12 +370,31 @@ class SyncRunnerTest {
         p.open()
         until("the question") { p.runner.view.value.asking != null }
         d.instead = { if (it == "GET hello") failing(500) else null }
-        p.runner.answer(true)
+        p.runner.answer("t1", true)
         until("failed") { p.status == SyncStatus.CantConnect }
         d.instead = { null }
         pass(60_000)
         until("sent") { d.syncs == 2 && p.status == SyncStatus.Idle }
         assertTrue(d.asked[1].getJSONObject("answer").getBoolean("remove"))
+    }
+
+    @Test fun an_answer_to_another_question_does_nothing() {
+        val d = Desktop(); val p = Phone(d)
+        d.plan = { if (it.has("answer")) SAME else ask("t${d.syncs}") }
+        p.open()
+        until("the question") { p.runner.view.value.asking?.token == "t1" }
+        p.runner.syncNow()
+        until("another") { p.runner.view.value.asking?.token == "t2" }
+        p.runner.answer("t1", true)
+        assertEquals("t2", p.runner.view.value.asking?.token)
+        pass(3_600_000)
+        assertEquals(2, d.syncs)
+        p.runner.answer("t2", false)
+        until("answered") { d.syncs == 3 && p.status == SyncStatus.Idle }
+        p.runner.answer("t2", true) // no question now
+        pass(1_000)
+        assertEquals(listOf("t2"), d.asked.mapNotNull { it.optJSONObject("answer")?.getString("token") })
+        assertFalse(d.asked[2].getJSONObject("answer").getBoolean("remove"))
     }
 
     /** Answers the first question while the next request is on its way, which then gets [reply]. */
@@ -388,7 +407,7 @@ class SyncRunnerTest {
         d.plan = { if (d.syncs == 2) { answered.await(20, TimeUnit.SECONDS); reply } else after }
         p.runner.syncNow()
         until("on its way") { d.syncs == 2 }
-        p.runner.answer(true)
+        p.runner.answer("t1", true)
         answered.countDown()
         until("the one after") { d.syncs == 3 && p.status == SyncStatus.Idle }
         assertFalse(d.asked[1].has("answer"))

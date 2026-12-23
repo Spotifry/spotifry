@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
@@ -16,13 +17,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.spotifry.music.data.source.AddOn
 import com.spotifry.music.data.sync.PairCode
@@ -86,8 +88,8 @@ class SyncSettingsTest {
             pairs += code
             try { onDigits(toDigits.await()); toResult.await() } catch (e: CancellationException) { cancelled++; throw e }
         },
-        syncNow = { done += "sync" }, answer = { done += "remove=$it" }, unpair = { done += "unpair" }, update = { done += "update" },
-        turnOn = { done += "on ${it.name}" }, keepOff = { done += "off ${it.name}" },
+        syncNow = { done += "sync" }, answer = { token, remove -> done += "$token remove=$remove" }, unpair = { done += "unpair" }, update = { done += "update" },
+        turnOn = { a -> done += "on ${a.name}"; newAddOns -= a }, keepOff = { a -> done += "off ${a.name}"; newAddOns -= a },
     )
     private val registry = object : ActivityResultRegistryOwner {
         override val activityResultRegistry = object : ActivityResultRegistry() {
@@ -113,6 +115,13 @@ class SyncSettingsTest {
     private fun paired(status: SyncStatus, asking: SyncAnswer.Ask? = null) = SyncView(status, "living-room-pc", System.currentTimeMillis(), asking)
     private fun click(text: String) = compose.onNodeWithText(text).performScrollTo().performClick()
     private fun text(t: String) = compose.onNodeWithText(t, substring = true)
+    /** A question takes no tap in its first moment. */
+    private fun ready() { compose.waitForIdle(); compose.mainClock.advanceTimeBy(700); compose.waitForIdle() }
+    private fun rotate() {
+        compose.activityRule.scenario.recreate()
+        compose.runOnUiThread { compose.activity.setContent { Content() } }
+        compose.waitForIdle()
+    }
     private fun allowCamera() = shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
     private fun back() = compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
     private fun pasteCode(code: String = CODE) {
@@ -178,10 +187,12 @@ class SyncSettingsTest {
         open(paired(SyncStatus.Idle))
         click("Unpair")
         compose.onNodeWithText("Unpair living-room-pc?").assertExists()
+        ready()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Unpair living-room-pc?").assertDoesNotExist()
         assertTrue(done.isEmpty())
         click("Unpair")
+        ready()
         compose.onNode(hasText("Unpair") and SemanticsMatcher("in the dialog") { it.root != compose.onNodeWithText("Paired computer").fetchSemanticsNode().root }).performClick()
         assertEquals(listOf("unpair"), done)
     }
@@ -190,17 +201,23 @@ class SyncSettingsTest {
         open(paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3)))
         text("no longer on living-room-pc").assertExists()
         for (t in listOf("61", "songs in playlists", "2", "playlists", "3", "notes, trims, artists and stations")) compose.onNodeWithText(t, useUnmergedTree = true).assertExists()
+        ready()
         compose.onNodeWithText("Remove here").performClick()
+        view = paired(SyncStatus.Idle)
+        compose.waitForIdle()
+        compose.onNodeWithText("Remove here").assertDoesNotExist()
         view = paired(SyncStatus.Idle, SyncAnswer.Ask("t2", 1, 0, 0))
         compose.waitForIdle()
         compose.onNodeWithText("song in playlists", useUnmergedTree = true).assertExists()
         text("trim").assertDoesNotExist()
+        ready()
         compose.onNodeWithText("Keep and put back").performClick()
-        assertEquals(listOf("remove=true", "remove=false"), done)
+        assertEquals(listOf("t1 remove=true", "t2 remove=false"), done)
     }
 
     @Test fun a_closed_question_can_be_opened_again() {
         open(paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3)))
+        ready()
         compose.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
         compose.onNodeWithText("Remove here").assertDoesNotExist()
@@ -378,9 +395,98 @@ class SyncSettingsTest {
         compose.onNodeWithText("Northlight").assertExists()
         compose.onNodeWithText("northlight.example").assertExists()
         assertTrue(done.isEmpty())
-        compose.onNodeWithText("Keep it off").performClick()
+        ready()
         compose.onNodeWithText("Turn on").performClick()
-        assertEquals(listOf("off Northlight", "on Northlight"), done)
+        assertEquals(listOf("on Northlight"), done)
+    }
+
+    @Test fun a_double_tap_answers_for_one_add_on() {
+        open(paired(SyncStatus.Idle))
+        for ((button, word) in listOf("Turn on" to "on", "Keep it off" to "off")) {
+            done.clear()
+            newAddOns = listOf("Northlight", "Southlight").map { AddOn(it, "https://${it.lowercase()}.example/", it, on = false) }
+            ready()
+            compose.onNodeWithText(button).performClick()
+            compose.onNodeWithText("Southlight").assertExists()
+            compose.onNodeWithText(button).performClick()
+            compose.waitForIdle()
+            assertEquals(listOf("$word Northlight"), done)
+            ready()
+            compose.onNodeWithText(button).performClick()
+            assertEquals(listOf("$word Northlight", "$word Southlight"), done)
+        }
+    }
+
+    @Test fun a_question_that_changes_while_open_closes() {
+        open(paired(SyncStatus.Idle, SyncAnswer.Ask("t1", 61, 2, 3)))
+        ready()
+        view = paired(SyncStatus.Idle, SyncAnswer.Ask("t2", 500, 9, 9))
+        ready()
+        compose.onNodeWithText("Remove here").assertDoesNotExist()
+        compose.onNodeWithText("Waiting for your answer").assertExists()
+        assertTrue(done.isEmpty())
+        click("Choose")
+        compose.onNodeWithText("500", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Remove here").performClick() // still the tap on Choose
+        assertTrue(done.isEmpty())
+        ready()
+        compose.onNodeWithText("Remove here").performClick()
+        assertEquals(listOf("t2 remove=true"), done)
+        view = paired(SyncStatus.Idle)
+        compose.waitForIdle()
+        compose.onNodeWithText("Remove here").assertDoesNotExist()
+        compose.onNodeWithText("Synced").assertExists()
+    }
+
+    @Test fun rotating_keeps_the_pairing() {
+        showDigits()
+        rotate()
+        compose.onNodeWithText("482 913").assertExists()
+        assertEquals(1, pairs.size)
+        assertEquals(0, cancelled)
+        click("Cancel")
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
+        compose.onNodeWithText("Sync with your computer").assertExists()
+        assertEquals(1, pairs.size)
+    }
+
+    @Test fun leaving_after_rotating_cancels_pairing() {
+        showDigits()
+        rotate()
+        shown = false
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
+        shown = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Sync with your computer").assertExists()
+    }
+
+    @Test fun rotating_keeps_the_scanner_and_the_pasted_text() {
+        allowCamera()
+        open()
+        click("Scan the code")
+        rotate()
+        text("Point your phone at the code").assertExists()
+        click("Paste a code instead")
+        compose.onNode(hasSetTextAction()).performTextInput("half a co")
+        rotate()
+        compose.onNodeWithText("half a co").assertExists()
+        click("Cancel")
+        click("Paste a code")
+        compose.onNodeWithText("half a co").assertDoesNotExist()
+    }
+
+    @Test fun a_camera_allowed_in_the_phones_settings_opens() {
+        allow = false
+        open()
+        click("Scan the code")
+        compose.onNodeWithText("Spotifry can't use the camera").assertExists()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        allowCamera()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        text("Point your phone at the code").assertExists()
     }
 
     @Test fun nothing_of_a_pairing_is_saved() {
@@ -422,7 +528,6 @@ class SyncSettingsTest {
         }
         // 24 dp beside the card and 24 dp in it
         assertEquals(48.dp, compose.onNodeWithText("Remove these from this phone?").getUnclippedBoundsInRoot().left)
-        compose.onNodeWithText("Remove here").performClick()
         view = view.copy(asking = null)
         click("Unpair")
         compose.onNodeWithText("Cancel").assertIsDisplayed()

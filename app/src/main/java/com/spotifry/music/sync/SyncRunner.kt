@@ -173,10 +173,11 @@ class SyncRunner(
 
     fun syncNow() { wake.trySend(Unit) }
 
-    fun answer(remove: Boolean) {
+    /** [token]: of the question that was read. An answer to any other than the current one does nothing. */
+    fun answer(token: String, remove: Boolean) {
         synchronized(asked) {
-            val ask = _view.value.asking ?: return
-            answer = ask.token to remove
+            if (_view.value.asking?.token != token) return
+            answer = token to remove
             _view.update { it.copy(asking = null) }
         }
         syncNow()
