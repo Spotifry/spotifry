@@ -699,6 +699,18 @@ class SyncRunnerTest {
         assertEquals(listOf(SyncStatus.Loading, SyncStatus.NotPaired), other.toList())
     }
 
+    @Test fun unpairing_without_wifi_shows_no_false_status() {
+        val d = Desktop(); val p = Phone(d)
+        p.wifi.value = null
+        val all = p.statuses()
+        p.open()
+        until("read") { p.runner.view.value.desktop == "my-pc" }
+        p.runner.unpair()
+        until("unpaired") { p.status == SyncStatus.NotPaired && p.keys.key == null }
+        pass(3_100)
+        assertEquals(listOf(SyncStatus.Loading, SyncStatus.NotPaired), all.toList())
+    }
+
     @Test fun the_last_address_first_then_the_ones_found() {
         val d = Desktop(); val p = Phone(d)
         runBlocking { p.db.sync().putAddress("127.0.0.2") }
@@ -826,7 +838,27 @@ class SyncRunnerTest {
         }
     }
 
-    @Test fun pairing_gives_up_two_minutes_after_the_digits() {
+    /** Second by second, with room for a poll in each. */
+    private fun seconds(n: Int) { repeat(n) { settle(); time.advanceTimeBy(1_000); repeat(3) { settle(); Thread.sleep(5) } }; quiet() }
+
+    @Test fun pairing_waits_as_long_as_the_desktop_does() {
+        for ((state, expected) in listOf("paired" to PairResult.Paired, "refused" to PairResult.Refused)) {
+            val d = Desktop(); val p = Phone(d, paired = false)
+            d.instead = states("waiting")
+            var digits = 0
+            val result = screen.async { p.runner.pair(code(d)) { digits++ } }
+            until("the digits") { digits == 1 }
+            seconds(140)
+            assertFalse(state, result.isCompleted)
+            d.instead = states(state)
+            pass(1_100)
+            until(state) { result.isCompleted }
+            assertEquals(expected, result.getCompleted())
+            assertEquals("my-pc".takeIf { state == "paired" }, p.row()?.name)
+        }
+    }
+
+    @Test fun pairing_gives_up_on_a_lost_desktop() {
         val d = Desktop(); val p = Phone(d, paired = false)
         d.instead = states("waiting")
         var digits = 0
@@ -834,10 +866,9 @@ class SyncRunnerTest {
         until("the digits") { digits == 1 }
         quiet()
         d.closed = true
-        repeat(100) { settle(); time.advanceTimeBy(1_000); repeat(3) { settle(); Thread.sleep(5) } }
-        quiet()
+        seconds(125)
         assertFalse(result.isCompleted)
-        pass(21_000)
+        seconds(8)
         until("given up") { result.isCompleted }
         assertEquals(PairResult.CantConnect, result.getCompleted())
         assertNull(p.row())

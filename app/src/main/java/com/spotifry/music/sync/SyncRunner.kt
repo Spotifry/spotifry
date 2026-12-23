@@ -78,8 +78,8 @@ private const val CHECK_MS = 60_000L
 private const val POLL_MS = 1_000L
 /** Android names the network a moment after it is asked, and Wi-Fi can go for a moment. */
 private const val FIND_WIFI_MS = 3_000L
-/** The desktop's user has this long to answer. */
-private const val PAIR_MS = 120_000L
+/** The desktop gives its user 120 s and keeps the outcome for 2 more minutes: a little longer than the first still gets it. */
+private const val LOST_MS = 130_000L
 private val WAIT_AFTER_FAILURE_MS = listOf(1L, 2L, 5L, 10L).map { it * 60_000 }
 private const val LISTENS = "listens"
 private val TABLES = arrayOf("songs", "playlists", "playlist_songs", "history", "plays", LISTENS, "song_notes")
@@ -210,7 +210,9 @@ class SyncRunner(
                 Next.WAITING -> { withTimeoutOrNull(CHECK_MS) { wake.receive() }; true }
                 Next.FAILED -> { withTimeoutOrNull(WAIT_AFTER_FAILURE_MS[minOf(failures, WAIT_AFTER_FAILURE_MS.size) - 1]) { wake.receive() }; true }
                 Next.NO_WIFI -> {
-                    if (withTimeoutOrNull(FIND_WIFI_MS) { network.filterNotNull().first() } == null) status(SyncStatus.NoWifi)
+                    if (withTimeoutOrNull(FIND_WIFI_MS) { network.filterNotNull().first() } == null) {
+                        _view.update { if (it.status == SyncStatus.NotPaired) it else it.copy(status = SyncStatus.NoWifi) } // unpaired meanwhile
+                    }
                     wake.receive() // its return is one
                     true
                 }
@@ -364,19 +366,23 @@ class SyncRunner(
         withContext(Dispatchers.IO) { SyncClient(key, code.desktop, CurrentWifi { network.value }, code.port) }.use { client ->
             val (host, name) = try { meet(client, code) } catch (e: SyncFailed) { if (e.code == 403) return PairResult.CodeExpired else throw e }
             onDigits(pairDigits(code.desktop, key.id, code.secret))
-            val paired = try { withTimeoutOrNull(PAIR_MS) { verdict(client) } } catch (e: SyncFailed) { if (e.code == 403) PairState.REFUSED else throw e }
+            val paired = try { verdict(client) } catch (e: SyncFailed) { if (e.code == 403) PairState.REFUSED else throw e }
             if (paired == PairState.PAIRED) save(code, key.id, name, host)
-            return when (paired) { PairState.PAIRED -> PairResult.Paired; PairState.REFUSED -> PairResult.Refused; else -> PairResult.CantConnect }
+            return if (paired == PairState.PAIRED) PairResult.Paired else PairResult.Refused
         }
     }
 
-    /** What the desktop's user said. A dropped connection says nothing: the desktop may be saving the pairing right then. */
-    private suspend fun verdict(client: SyncClient): PairState {
+    /** What the desktop's user said, however long that takes: the desktop ends it. A dropped connection says nothing until [LOST_MS] have passed. */
+    private suspend fun verdict(client: SyncClient): PairState = coroutineScope {
+        val limit = launch { delay(LOST_MS) }
+        var state = PairState.WAITING
         while (true) {
-            val state = try { client.pairState() } catch (e: IOException) { if (e is SyncFailed || e is UpdateNeeded) throw e else PairState.WAITING }
-            if (state != PairState.WAITING) return state
+            try { state = client.pairState() } catch (e: IOException) { if (e is SyncFailed || e is UpdateNeeded || limit.isCompleted) throw e }
+            if (state != PairState.WAITING) break
             delay(POLL_MS)
         }
+        limit.cancel()
+        state
     }
 
     /** The first address of the code that answers, and the desktop's name. */
