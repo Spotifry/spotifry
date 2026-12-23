@@ -21,14 +21,15 @@ import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
+import okio.utf8Size
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.ProtocolException
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -47,6 +48,11 @@ private const val VERSION = 1
 private const val MAX_BODY = 32L * 1024 * 1024
 /** For the short messages, so an address that accepts and then says nothing doesn't hold up the next one. */
 private const val SHORT_CALL_S = 15L
+/** For the rest, so a slow stranger at the desktop's address can't hold up syncing for good. */
+private const val CALL_S = 600L
+/** The desktop may plan or apply a whole library before it answers. */
+private const val PATIENT_READ_S = 180L
+private const val MAX_NAME = 200
 private val JSON = "application/json".toMediaType()
 
 /** This device's key. [id] is the SHA-256 of the public key. */
@@ -74,6 +80,8 @@ fun parsePairCode(text: String): PairCode? {
     return PairCode(hosts, port, k.decodeBase64()!!.toByteArray(), s.decodeBase64()!!.toByteArray())
 }
 
+internal fun isHomeAddress(a: InetAddress) = a is Inet4Address && isHomeAddress(a.hostAddress)
+
 /** Read from the digits: InetAddress could ask a name server. */
 private fun isHomeAddress(host: String): Boolean {
     val n = host.split('.').map { part -> part.toIntOrNull()?.takeIf { it in 0..255 && it.toString() == part } ?: return false }
@@ -88,12 +96,15 @@ fun pairDigits(desktop: ByteArray, phone: ByteArray, secret: ByteArray): String 
 }
 
 /**
- * Asks the network where desktops are, for [waitMs]. Blocks. Anyone can answer: only the key check in [SyncClient] tells who it is.
- * [bind] ties the socket to the Wi-Fi. [target] is where the question goes; tests point it at a fake desktop.
+ * Asks the network where desktops are, for [waitMs]. Blocks. Anyone can answer, so only home addresses count, and only the
+ * key check in [SyncClient] tells who it is. [bind] ties the socket to the Wi-Fi.
  */
-fun findDesktops(
-    bind: (DatagramSocket) -> Unit, waitMs: Int = 2_000,
-    target: InetSocketAddress = InetSocketAddress(InetAddress.getByName("239.255.71.82"), SYNC_PORT),
+fun findDesktops(bind: (DatagramSocket) -> Unit, waitMs: Int = 2_000): List<InetAddress> =
+    askNetwork(bind, waitMs, InetSocketAddress(InetAddress.getByName("239.255.71.82"), SYNC_PORT))
+
+/** [target] and [from] are here for the tests, whose fake desktop is on this computer. */
+internal fun askNetwork(
+    bind: (DatagramSocket) -> Unit, waitMs: Int, target: InetSocketAddress, from: (InetAddress) -> Boolean = ::isHomeAddress,
 ): List<InetAddress> = DatagramSocket().use { socket ->
     bind(socket)
     val ask = "SPOTIFRY-SYNC 1?".toByteArray()
@@ -107,7 +118,7 @@ fun findDesktops(
         socket.soTimeout = left.toInt()
         val p = DatagramPacket(ByteArray(64), 64)
         try { socket.receive(p) } catch (e: SocketTimeoutException) { break }
-        if (String(p.data, 0, p.length) == "SPOTIFRY-SYNC 1 $SYNC_PORT") found += p.address
+        if (String(p.data, 0, p.length) == "SPOTIFRY-SYNC 1 $SYNC_PORT" && from(p.address)) found += p.address
     }
     found.toList()
 }
@@ -135,13 +146,15 @@ sealed interface SyncAnswer {
 
 /**
  * Talks to the one desktop whose key id is [desktop], for one sync or one pairing. Throws [IOException] when that fails, and
- * [BadReply] for an answer that makes no sense; neither message holds a key or anything from the library.
+ * [BadReply] for an answer that makes no sense; neither message holds a key, an address or anything from the library.
  */
 class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, private val port: Int = SYNC_PORT) : Closeable {
-    private val client: OkHttpClient
+    /** Internal, so the tests can read the time limits of a running call. */
+    internal val client: OkHttpClient
     /** Set once the desktop there has said hello. */
     @Volatile private var greeted: String? = null
     @Volatile private var pairing: String? = null
+    private val patient: OkHttpClient
     /** A late first request after a second one could bring back what was removed, so the next waits until the last connection is closed. */
     private val one = Mutex()
 
@@ -161,7 +174,8 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             // a code can name addresses the phone can't reach, and each is tried in turn; a big library needs the longer ones
             .connectTimeout(3, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
-            .build()
+            .callTimeout(CALL_S, TimeUnit.SECONDS).build()
+        patient = client.newBuilder().readTimeout(PATIENT_READ_S, TimeUnit.SECONDS).build()
     }
 
     /** The first call of a sync: until it has worked, nothing from the library can be sent. */
@@ -178,7 +192,7 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
 
     /** [answer]: the token of a [SyncAnswer.Ask], and whether to remove. */
     suspend fun sync(syncId: String?, changes: SyncChanges, answer: Pair<String, Boolean>? = null): SyncAnswer = withContext(Dispatchers.IO) {
-        val text = call(greetedHost(), "POST", "sync", message(syncId, changes, answer).toRequestBody(JSON)).utf8()
+        val text = call(greetedHost(), "POST", "sync", message(syncId, changes, answer).toRequestBody(JSON), on = patient).utf8()
         readAnswer(text) { o ->
             when (o.opt("state")) {
                 "same" -> SyncAnswer.Same
@@ -197,13 +211,15 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
     suspend fun sendPicture(hash: String, bytes: ByteString) { call(greetedHost(), "PUT", "picture/$hash", bytes.toRequestBody()) }
 
     /** Everything is applied here, so the desktop can apply its side. */
-    suspend fun done(syncId: String) { call(greetedHost(), "POST", "done", json("syncId" to syncId)) }
+    suspend fun done(syncId: String) { call(greetedHost(), "POST", "done", json("syncId" to syncId), on = patient) }
 
     /** The desktop's name. Only after this may the digits be shown. */
     suspend fun pair(host: String, secret: ByteArray, phoneName: String): String {
         pairing = null
-        val body = json("v" to VERSION, "secret" to secret.toByteString().base64Url().trimEnd('='), "name" to phoneName)
-        return readAnswer(call(host, "POST", "pair", body, short = true).utf8()) { it.text("name") }.also { pairing = host }
+        val body = json("v" to VERSION, "secret" to secret.toByteString().base64Url().trimEnd('='), "name" to allowedName(phoneName))
+        return readAnswer(call(host, "POST", "pair", body, short = true).utf8()) { o ->
+            o.text("name").also { if (it.isEmpty() || it.utf8Size() > MAX_NAME || it.any(Char::isISOControl)) throw BadReply("bad name in the answer") }
+        }.also { pairing = host }
     }
 
     suspend fun pairState(): PairState = readAnswer(call(checkNotNull(pairing) { "pair first" }, "GET", "pair", short = true).utf8()) { o ->
@@ -222,9 +238,13 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
 
     private fun greetedHost() = checkNotNull(greeted) { "nothing is sent before hello" }
 
-    private suspend fun call(host: String, method: String, path: String, body: RequestBody? = null, limit: Long = MAX_BODY, short: Boolean = false): ByteString {
-        val url = HttpUrl.Builder().scheme("https").host(host).port(port).addPathSegments("v1/$path").build()
-        val call = client.newCall(Request.Builder().url(url).method(method, body).build())
+    private suspend fun call(host: String, method: String, path: String, body: RequestBody? = null, limit: Long = MAX_BODY, short: Boolean = false, on: OkHttpClient = client): ByteString {
+        val url = try {
+            HttpUrl.Builder().scheme("https").host(host).port(port).addPathSegments("v1/$path").build()
+        } catch (e: IllegalArgumentException) {
+            throw IOException("the address can't be used")
+        }
+        val call = on.newCall(Request.Builder().url(url).method(method, body).build())
         if (short) call.timeout().timeout(SHORT_CALL_S, TimeUnit.SECONDS)
         return try {
             one.withLock { call.read { answer -> answer.use { r ->
@@ -239,8 +259,9 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
                 }
                 bytes
             } } }
-        } catch (e: ProtocolException) {
-            throw IOException("the answer can't be read") // without the cause: its message quotes the text
+        } catch (e: IOException) {
+            // only the kind of failure: the message and the cause can name the address or quote the answer
+            throw if (e is SyncFailed || e is UpdateNeeded) e else IOException("talking to the desktop failed: ${e.javaClass.simpleName}")
         }
     }
 }
@@ -248,6 +269,18 @@ class SyncClient(key: SyncKey, desktop: ByteArray, sockets: SocketFactory, priva
 private fun checkVersion(desktop: Int) { if (desktop != VERSION) throw UpdateNeeded(desktop = desktop < VERSION) }
 
 private fun JSONObject.text(name: String) = (opt(name) as? String)?.takeIf { fits(it) } ?: throw BadReply("bad $name in the answer")
+
+/** [name] as the format allows it, cut between characters. */
+private fun allowedName(name: String): String {
+    val clean = name.filterNot(Char::isISOControl).trim()
+    var end = 0
+    while (end < clean.length) {
+        val next = end + Character.charCount(clean.codePointAt(end))
+        if (clean.utf8Size(0, next) > MAX_NAME) break
+        end = next
+    }
+    return clean.substring(0, end).ifEmpty { "Phone" }
+}
 
 private fun json(vararg fields: Pair<String, Any>) = JSONObject(fields.toMap()).toString().toRequestBody(JSON)
 

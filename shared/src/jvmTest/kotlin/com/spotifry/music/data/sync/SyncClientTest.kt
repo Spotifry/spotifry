@@ -26,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.io.IOException
 import java.net.DatagramPacket
@@ -33,9 +34,10 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.logging.Level
+import java.util.logging.Logger
 import javax.net.SocketFactory
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -56,12 +58,17 @@ class SyncClientTest {
     private val clients = ArrayList<SyncClient>()
     private val sockets = Watched()
 
-    @After fun stop() { clients.forEach { it.close() }; server.shutdown() }
+    // it warns about each connection the client refuses, which is what many of these tests are for
+    private val log = Logger.getLogger(MockWebServer::class.java.name)
+    private val logLevel = log.level
+
+    @Before fun quiet() { log.level = Level.OFF }
+    @After fun stop() { clients.forEach { it.close() }; server.shutdown(); log.level = logLevel }
 
     /** A desktop that lets only [phone] in. */
-    private fun start(vararg tls: TlsVersion = arrayOf(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)) {
+    private fun start(vararg tls: TlsVersion = arrayOf(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2), ciphers: List<String>? = null) {
         val certificates = HandshakeCertificates.Builder().heldCertificate(desktop).addTrustedCertificate(phone.certificate).build()
-        server.useHttps(OnlyTls(certificates.sslSocketFactory(), tls.map { it.javaName }), false)
+        server.useHttps(OnlyTls(certificates.sslSocketFactory(), tls.map { it.javaName }, ciphers), false)
         server.requireClientAuth()
         server.start(InetAddress.getByName(HOST), 0)
     }
@@ -91,6 +98,13 @@ class SyncClientTest {
                 assertEquals("GET /v1/hello HTTP/1.1", got.requestLine)
             } finally { one.stop() }
         }
+    }
+
+    @Test fun a_weaker_cipher_is_refused() = runBlocking<Unit> {
+        start(TlsVersion.TLS_1_2, ciphers = listOf("TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256"))
+        answer(HELLO)
+        assertTrue(failure { client().hello(HOST) } is IOException)
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun wrong_server_key_sends_nothing() = runBlocking<Unit> {
@@ -259,7 +273,7 @@ class SyncClientTest {
         // timed out
         silence()
         sockets.patienceMs = 2_000
-        failure { c.sync("s1", changes) }.let { assertTrue(it.stackTraceToString(), it is SocketTimeoutException) }
+        failure { c.sync("s1", changes) }.let { assertTrue(it.stackTraceToString(), "SocketTimeoutException" in "$it") }
         next()
         assertEquals(0, sockets.open())
         sockets.patienceMs = 0
@@ -294,6 +308,69 @@ class SyncClientTest {
         repeat(2) { server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0")) }
         assertEquals(503, (failure { c.sync("s1", changes) } as SyncFailed).code)
         assertEquals(2, server.requestCount)
+    }
+
+    @Test fun a_host_that_cannot_be_used_is_an_ordinary_failure() = runBlocking<Unit> {
+        start()
+        for (host in listOf("fe80::1%wlan0", "a b", "")) {
+            assertTrue(host, failure { client().hello(host) } is IOException)
+            assertTrue(host, failure { client().pair(host, ByteArray(32), "Pixel 8") } is IOException)
+        }
+    }
+
+    @Test fun a_failure_never_names_the_address() = runBlocking<Unit> {
+        start()
+        val c = greeted()
+        val port = server.port.toString()
+        fun quiet(e: Throwable) { val text = e.stackTraceToString(); assertTrue(text, e is IOException); assertFalse(text, HOST in text || port in text) }
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        quiet(failure { c.sync("s1", changes) })
+        val gone = client()
+        server.shutdown()
+        quiet(failure { gone.hello(HOST) })
+        quiet(failure { gone.pair(HOST, ByteArray(32), "Pixel 8") })
+        quiet(failure { gone.hello("fe80::1%$HOST") })
+    }
+
+    @Test fun each_call_has_its_time_limits() = runBlocking<Unit> {
+        start()
+        val c = greeted()
+        answer("""{"name":"my-pc"}"""); c.pair(HOST, ByteArray(32), "Pixel 8"); next()
+        // seconds in total, and milliseconds for one read
+        val usual = 600L to 60_000; val patient = 600L to 180_000; val short = 15L to 60_000
+        // hello last: once it is stopped, nothing else may be sent
+        for ((name, want, send) in listOf<Triple<String, Pair<Long, Int>, suspend () -> Unit>>(
+            Triple("sync", patient) { c.sync("s1", changes) }, Triple("done", patient) { c.done("s2") },
+            Triple("picture", usual) { c.picture(HASH) }, Triple("sendPicture", usual) { c.sendPicture(HASH, "x".encodeUtf8()) },
+            Triple("pairState", short) { c.pairState() }, Triple("pair", short) { c.pair(HOST, ByteArray(32), "Pixel 8") }, Triple("hello", short) { c.hello(HOST) },
+        )) {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val running = async(Dispatchers.IO) { send() }
+            next()
+            val total = TimeUnit.NANOSECONDS.toSeconds(c.client.dispatcher.runningCalls().single().timeout().timeoutNanos())
+            assertEquals(name, want, total to sockets.longestWait)
+            running.cancelAndJoin()
+        }
+    }
+
+    @Test fun names_keep_to_the_limits() = runBlocking<Unit> {
+        start()
+        val c = client()
+        val emoji = "\uD83C\uDFB5" // 4 bytes
+        suspend fun sent(name: String): String { answer("""{"name":"my-pc"}"""); c.pair(HOST, ByteArray(32), name); return JSONObject(next().body.readUtf8()).getString("name") }
+        assertEquals("Pixel 8", sent("Pixel 8"))
+        assertEquals("a".repeat(200), sent("a".repeat(201)))
+        assertEquals("a".repeat(196) + emoji, sent("a".repeat(196) + emoji + "b"))
+        for (n in 197..199) assertEquals("a".repeat(n), sent("a".repeat(n) + emoji))
+        assertEquals("Mybig phone", sent(" \tMy\nbig phone\u0085\u007F "))
+        for (nothing in listOf("", "  ", "\n\u0000")) assertEquals("Phone", sent(nothing))
+
+        for (good in listOf("x", "x".repeat(200), emoji.repeat(50))) { answer(JSONObject().put("name", good).toString()); assertEquals(good, c.pair(HOST, ByteArray(32), "P")) }
+        for (bad in listOf("", "x".repeat(201), emoji.repeat(51), "my\npc", "pc\u007F", "\u0085pc")) {
+            answer(JSONObject().put("name", bad).toString())
+            assertTrue(failure { c.pair(HOST, ByteArray(32), "P") } is BadReply)
+            assertTrue("not paired with", failure { c.pairState() } is IllegalStateException)
+        }
     }
 
     @Test fun digits_match_the_desktop() {
@@ -337,18 +414,37 @@ class SyncClientTest {
                 for (r in replies) fake.send(DatagramPacket(r.toByteArray(), r.length, p.socketAddress))
             }
             var bound = false
-            findDesktops({ bound = true }, 400, InetSocketAddress(home, fake.localPort)).also { assertTrue(bound); answering.join() }
+            askNetwork({ bound = true }, 400, InetSocketAddress(home, fake.localPort)) { true }.also { assertTrue(bound); answering.join() }
         }
         val wrong = arrayOf("", "SPOTIFRY-SYNC 1?", "SPOTIFRY-SYNC 2 47821", "SPOTIFRY-SYNC 1 1234", "SPOTIFRY-SYNC 1 47821 and more", "x".repeat(2_000))
         assertEquals(emptyList<InetAddress>(), find(*wrong))
         assertEquals(listOf(home), find(*wrong, "SPOTIFRY-SYNC 1 47821", "SPOTIFRY-SYNC 1 47821"))
     }
+
+    @Test fun only_home_addresses_are_found() {
+        for (a in listOf("10.0.0.5", "172.16.0.1", "172.31.255.255", "192.168.1.20", "169.254.7.7")) assertTrue(a, isHomeAddress(InetAddress.getByName(a)))
+        for (a in listOf("127.0.0.1", "8.8.8.8", "100.64.0.1", "172.15.0.1", "172.32.0.1", "::1", "fe80::1", "fd00::1")) assertFalse(a, isHomeAddress(InetAddress.getByName(a)))
+    }
+
+    @Test fun the_search_drops_a_good_reply_from_elsewhere() {
+        val here = InetAddress.getLoopbackAddress()
+        DatagramSocket(0, here).use { fake ->
+            fake.soTimeout = 5_000
+            val answering = thread {
+                val p = DatagramPacket(ByteArray(64), 64)
+                fake.receive(p)
+                "SPOTIFRY-SYNC 1 47821".toByteArray().let { fake.send(DatagramPacket(it, it.size, p.socketAddress)) }
+            }
+            assertEquals(emptyList<InetAddress>(), askNetwork({}, 400, InetSocketAddress(here, fake.localPort)))
+            answering.join()
+        }
+    }
 }
 
-/** The server's sockets, on [versions] only. */
-private class OnlyTls(private val real: SSLSocketFactory, private val versions: List<String>) : SSLSocketFactory() {
+/** The server's sockets, on [versions] and [ciphers] only. */
+private class OnlyTls(private val real: SSLSocketFactory, private val versions: List<String>, private val ciphers: List<String>?) : SSLSocketFactory() {
     override fun createSocket(s: Socket, host: String?, port: Int, autoClose: Boolean): Socket =
-        (real.createSocket(s, host, port, autoClose) as SSLSocket).apply { enabledProtocols = versions.toTypedArray() }
+        (real.createSocket(s, host, port, autoClose) as SSLSocket).apply { enabledProtocols = versions.toTypedArray(); ciphers?.let { enabledCipherSuites = it.toTypedArray() } }
     override fun getDefaultCipherSuites(): Array<String> = real.defaultCipherSuites
     override fun getSupportedCipherSuites(): Array<String> = real.supportedCipherSuites
     override fun createSocket(host: String?, port: Int) = throw UnsupportedOperationException()
@@ -362,10 +458,12 @@ private class Watched : SocketFactory() {
     private val all = CopyOnWriteArrayList<Socket>()
     @Volatile var patienceMs = 0
     @Volatile var most = 0
+    /** The longest wait set on the newest socket, in milliseconds. */
+    @Volatile var longestWait = 0
     fun open() = all.count { !it.isClosed }
     override fun createSocket(): Socket = object : Socket() {
-        override fun setSoTimeout(ms: Int) = super.setSoTimeout(if (patienceMs > 0) patienceMs else ms)
-    }.also { synchronized(this) { all += it; most = maxOf(most, open()) } }
+        override fun setSoTimeout(ms: Int) { longestWait = maxOf(longestWait, ms); super.setSoTimeout(if (patienceMs > 0) patienceMs else ms) }
+    }.also { synchronized(this) { longestWait = 0; all += it; most = maxOf(most, open()) } }
     override fun createSocket(host: String?, port: Int) = throw UnsupportedOperationException()
     override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = throw UnsupportedOperationException()
     override fun createSocket(host: InetAddress?, port: Int) = throw UnsupportedOperationException()
