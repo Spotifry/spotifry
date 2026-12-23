@@ -26,6 +26,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
@@ -422,6 +423,8 @@ class SyncClientTest {
     }
 
     @Test fun only_the_first_five_addresses_count() {
+        // a Mac has only 127.0.0.1 unless the others are added by hand
+        assumeTrue(System.getProperty("os.name") == "Linux")
         val all = (1..7).map { InetAddress.getByName("127.0.0.$it") }
         val fakes = all.map { DatagramSocket(0, it) }
         try {
