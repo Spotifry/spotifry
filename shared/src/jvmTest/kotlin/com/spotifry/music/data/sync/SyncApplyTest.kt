@@ -34,6 +34,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okio.ByteString
+import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
@@ -166,21 +167,26 @@ class SyncApplyTest {
 
     // cases as files
 
-    /** Makes the phone hold exactly [items]. An order may name local: songs. */
-    private suspend fun load(items: Items) {
+    /** Makes the phone hold exactly [items]. An order may name local: songs, and the kind `waiting` is the download list. */
+    private suspend fun load(items: Items, pictures: Map<String, ByteString> = emptyMap()) {
         for (t in listOf("songs", "playlists", "history", "plays", "listens", "song_notes", "sync_playlists", "sync_cleared")) sql("DELETE FROM $t")
         for (p in listOf(app, trims)) set(p) { clear() }
+        for (d in listOf(covers, logos, artistLogos)) d.listFiles()!!.forEach { it.delete() }
         restart()
-        val rest = items.filterKeys { it.kind !in PLAYLIST_KINDS && it.kind != "saved" }
-        on.sync.apply(reply(rest.map { (k, v) -> SyncOp(k, null, v) }), SyncLibrary(emptyMap(), emptyMap()), emptyMap())
+        on.waiting.forget()
+        on.waiting.add(items.keys.filter { it.kind == "waiting" }.map { it.key })
+        val rest = items.filterKeys { it.kind !in PLAYLIST_KINDS && it.kind != "saved" && it.kind != "waiting" }
+        on.sync.apply(reply(rest.map { (k, v) -> SyncOp(k, null, v) }), SyncLibrary(emptyMap(), emptyMap()), pictures)
         for (p in listOf(app, trims)) set(p) { putString(SYNC_STAMP, "1") }
         for ((k, v) in items) {
             val o = if (v.startsWith("{")) JSONObject(v) else continue
             if (k.kind == "saved") { songs(k.key); db.songs().markSaved(k.key, "/f/${k.key}", null, o.getLong("savedAt")) }
             if (k.kind != "playlist") continue
+            fun file(field: String, dir: File) = (o.opt(field) as? String)?.also { File(dir, it).writeBytes(pictures.getValue(it).toByteArray()) }
             val id = PlaylistEntity(
                 k.key.removePrefix("new:").takeIf { it != k.key }?.toLong() ?: 0, o.getString("name"), o.optLong("createdAt"),
                 nameStyle = o.opt("nameStyle") as? String, nameShow = o.opt("nameShow") as? String, logoTint = o.optBoolean("logoTint", true),
+                cover = file("cover", covers), nameLogo = file("nameLogo", logos),
             ).let { p -> dao.put(p).takeIf { it > 0 } ?: p.id }
             if (!k.key.startsWith("new:")) dao.putUid(k.key, id)
             JSONArray(items[key("order", k.key)] ?: "[]").forEachIndexed { i, s ->
@@ -189,9 +195,10 @@ class SyncApplyTest {
         }
         sql("DELETE FROM sync_copy"); sql("UPDATE sync_state SET syncId = NULL")
     }
-    private suspend fun state(): Items = library().items.mapValues { (k, v) -> if (k.kind == "order") playlistId(k.key)?.let { canonical(songsOf(it)) } ?: v else v }
+    private suspend fun state(): Items = library().items.mapValues { (k, v) -> if (k.kind == "order") playlistId(k.key)?.let { canonical(songsOf(it)) } ?: v else v } +
+        on.waiting.ids.value.associate { key("waiting", it) to "true" }
 
-    /** {"sent":[items],"now":[items],"ops":[…],"after":[items]} */
+    /** {"sent":[items],"now":[items],"ops":[…],"after":[items]}, and maybe "pictures" and "copy". The answer's copy isn't in the file: here it is what the ops bring. */
     private suspend fun case(name: String, json: String) {
         val o = JSONObject(json)
         fun part(p: String) = itemsOf(o.getJSONArray(p))
@@ -200,16 +207,23 @@ class SyncApplyTest {
             part("sent") + orders.mapValues { (_, s) -> canonical(s.filterNot { it.startsWith("local:") }) },
             orders.entries.associate { (k, s) -> k.key to s.count { it.startsWith("local:") } }.filterValues { it > 0 },
         )
-        load(part("now"))
+        val pictures = o.optJSONObject("pictures")?.fields().orEmpty().mapValues { (it.value as String).decodeBase64()!! }
+        load(part("now"), pictures)
         assertEquals("$name, loaded", part("now"), state())
-        on.sync.apply(reply(opsOf(o.getJSONArray("ops"))), sent, emptyMap())
+        val (gone, new) = opsOf(o.getJSONArray("ops")).partition { it.new == null }
+        on.sync.apply(reply(opsOf(o.getJSONArray("ops")), new.associate { it.item to it.new!! }, gone.map { it.item }), sent, pictures)
         assertEquals(name, part("after"), state())
+        if (o.has("copy")) {
+            assertEquals("$name, copy", part("copy"), part("copy").mapValues { copyOf(it.key) })
+            assertEquals("$name, copy", part("copy").size.toLong(), count("sync_copy"))
+        }
     }
 
     @Test fun apply_samples() = runBlocking<Unit> {
         val files = samples("apply_")
-        assertTrue(files.isNotEmpty())
-        files.forEach { case(it.name, it.readText()) }
+        assertEquals(35, files.size)
+        val failed = files.mapNotNull { f -> runCatching { case(f.name, f.readText()) }.exceptionOrNull() }
+        assertEquals(emptyList<Throwable>(), failed)
     }
 
     @Test fun the_desktops_merge_results_apply() = runBlocking<Unit> {
@@ -359,7 +373,6 @@ class SyncApplyTest {
     @Test fun a_picture_nobody_has_does_not_block() = runBlocking<Unit> {
         for (crash in listOf(false, true)) {
             load(emptyMap())
-            for (d in listOf(covers, logos, artistLogos)) d.listFiles()!!.forEach { it.delete() }
             val id = playlist(A)
             File(covers, "c.jpg").writeBytes(JPEG); db.playlists().setCover(id, "c.jpg")
             File(logos, "l.png").writeBytes(LOGO); db.playlists().setNameLogo(id, "l.png")
@@ -389,6 +402,91 @@ class SyncApplyTest {
             assertEquals(setOf(key("artistName", "x")) to emptySet<ItemKey>(), news().let { it.first.keys to it.second })
             assertEquals(again.items[key("artistName", "x")], copyOf(key("artistName", "x")))
         }
+    }
+
+    // the desktop names another picture than the one here, after one that nobody had
+
+    private fun Items.pictured(cover: ByteArray, logo: ByteArray) = with("playlist", UID, "cover", hash(cover)).with("artistName", "x", "logoFile", hash(logo))
+    private suspend fun show(cover: ByteArray, logo: ByteArray) {
+        val (c, l) = "${hash(cover)}.jpg" to "${hash(logo)}.png"
+        File(covers, c).writeBytes(cover); db.playlists().setCover(playlistId()!!, c)
+        File(artistLogos, l).writeBytes(logo); set { putString(Settings.ARTIST_NAMES, "x\town\tneon\t$l\t1") }
+        restart()
+    }
+    /** A playlist and an artist look with their pictures, synced; and the same as the desktop has it. */
+    private suspend fun apart(): Pair<SyncLibrary, SyncLibrary> {
+        load(emptyMap())
+        playlist(A); show(JPEG, LOGO); synced()
+        return library().let { it to SyncLibrary(it.items.pictured(JPEG + 2, LOGO + 2), emptyMap()) }
+    }
+    private suspend fun settled(here: Items) {
+        assertEquals(here, library().items)
+        assertEquals(NOTHING, news())
+        for ((k, v) in here) if (k.kind == "playlist" || k.kind == "artistName") assertEquals(v, copyOf(k))
+    }
+
+    @Test fun an_undo_during_the_sync_stays() = runBlocking<Unit> {
+        val before = apart().first
+        show(JPEG + 1, LOGO + 1)
+        val sent = library()
+        show(JPEG, LOGO)
+        on.sync.apply(answer(sent, sent.items.pictured(JPEG + 3, LOGO + 3)), sent, pictures(JPEG + 3, LOGO + 3))
+        assertEquals(before.items, library().items)
+        assertEquals(setOf(key("playlist", UID), key("artistName", "x")), changes().set.keys)
+    }
+
+    @Test fun a_second_missing_picture_reports_nothing() = runBlocking<Unit> {
+        val (sent, there) = apart()
+        on.sync.apply(answer(there, there.items.pictured(JPEG + 3, LOGO + 3)), sent, emptyMap())
+        settled(sent.items)
+    }
+
+    @Test fun a_rename_after_a_missing_picture_reports_nothing() = runBlocking<Unit> {
+        fun Items.edited() = with("playlist", UID, "name", "M").with("artistName", "x", "style", "gothic")
+        for (found in listOf(false, true)) for (crash in listOf(false, true)) {
+            val (sent, there) = apart()
+            app.crash = crash
+            val run = runCatching { on.sync.apply(answer(there, there.items.edited()), sent, if (found) pictures(JPEG + 2, LOGO + 2) else emptyMap()) }
+            app.crash = false
+            assertEquals(crash, run.isFailure)
+            restart(); on.sync.finishLeftovers()
+            settled((if (found) there else sent).items.edited())
+        }
+    }
+
+    @Test fun a_new_cover_after_a_missing_picture_arrives() = runBlocking<Unit> {
+        val (sent, there) = apart()
+        val want = there.items.pictured(JPEG + 3, LOGO + 3)
+        on.sync.apply(answer(there, want), sent, pictures(JPEG + 3, LOGO + 3))
+        settled(want)
+        assertEquals("the replaced ones go", 2, pictureFiles())
+    }
+
+    @Test fun a_playlist_removed_after_a_missing_picture_is_removed() = runBlocking<Unit> {
+        val (sent, there) = apart()
+        on.sync.apply(answer(there, emptyMap()), sent, emptyMap())
+        settled(emptyMap())
+        assertEquals(0, pictureFiles())
+    }
+
+    @Test fun a_look_that_cant_be_stored_after_a_missing_logo_keeps_the_own_copy() = runBlocking<Unit> {
+        val (sent, there) = apart()
+        val (x, new) = key("artistName", "x") to there.items.with("artistName", "x", "style", "a\nb")
+        on.sync.apply(reply(listOf(SyncOp(x, there.items[x], new[x])), mapOf(x to new[x]!!)), sent, emptyMap())
+        settled(sent.items)
+    }
+
+    @Test fun a_picture_sent_under_a_new_name_is_found() = runBlocking<Unit> {
+        val id = dao.put(PlaylistEntity(name = "P", createdAt = 1))
+        File(covers, "c.jpg").writeBytes(JPEG); db.playlists().setCover(id, "c.jpg")
+        val sent = changes().library
+        val assign = mapOf("new:$id" to UID)
+        val there = SyncLibrary(sent.items.mapKeys { final(it.key, assign) }.with("playlist", UID, "cover", null), emptyMap())
+        val want = there.items.with("playlist", UID, "cover", hash(JPEG + 3))
+        val r = answer(there, want)
+        on.sync.apply(SyncReply(r.syncId, r.ops, want, r.copyGone, assign, r.songs, r.want), sent, pictures(JPEG + 3))
+        assertEquals(want, library().items)
+        assertEquals(NOTHING, news())
     }
 
     @Test fun a_picture_already_here_is_copied() = runBlocking<Unit> {

@@ -177,10 +177,11 @@ class SyncApply(
         one.withLock { withContext(NonCancellable) {
             val old = ArrayList(finish())
             try {
-                val files = savePictures(neededPictures(reply, pictures))
+                val adjusted = reply.withSentPictures(sent)
+                val files = savePictures(neededPictures(adjusted, pictures))
                 old += files.values
                 dao.library(outside) // hashes every picture: no file is read inside the transaction
-                dao.transaction { Changes(reply.withoutMissing(files.keys), sent, files, old).apply() }
+                dao.transaction { Changes(adjusted.withoutMissing(files.keys), sent, files, old).apply() }
                 old += finish()
             } finally {
                 deleteUnused(old)
@@ -193,6 +194,18 @@ class SyncApply(
     private class Place(val item: ItemKey, val field: String)
     private fun fieldsOf(kind: String) = when (kind) { "playlist" -> listOf("cover", "nameLogo"); "artistName" -> listOf("logoFile"); else -> emptyList() }
     private fun folderOf(field: String) = when (field) { "cover" -> outside.playlistCovers; "nameLogo" -> outside.playlistLogos; else -> outside.artistLogos }
+
+    /** After a picture nobody had, the desktop's old one differs from the one here, and an untouched item would look edited: the one in [sent] counts. */
+    private fun SyncReply.withSentPictures(sent: SyncLibrary): SyncReply {
+        val newNames = assign.entries.associate { (new, uid) -> uid to new }
+        val ops = ops.map { op ->
+            val fields = fieldsOf(op.item.kind)
+            if (op.old == null || fields.isEmpty()) return@map op
+            val had = JSONObject(sent.items[op.item] ?: sent.items[op.item.copy(key = newNames[op.item.key] ?: return@map op)] ?: return@map op)
+            SyncOp(op.item, canonical(fields.fold(JSONObject(op.old)) { o, field -> o.put(field, had.opt(field)) }), op.new)
+        }
+        return SyncReply(syncId, ops, copySet, copyGone, assign, songs, want)
+    }
 
     /** The pictures the ops bring, checked. One that nobody has is left out. */
     private fun neededPictures(reply: SyncReply, pictures: Map<String, ByteString>): Map<Place, ByteString> {
