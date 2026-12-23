@@ -256,6 +256,7 @@ class SyncItemsTest {
         db.history().record(A, 10); db.listens().insert(ListenEntity(10, A, 40))
         val c = changes()
         assertEquals(setOf(key("cleared", "listening"), key("play", A), key("history", A), key("listen", "10")), c.set.keys)
+        assertEquals(canonical(mapOf("count" to 7, "lastPlayedAt" to 10)), c.set[key("play", A)])
         assertEquals(emptySet<ItemKey>(), c.gone)
     }
 

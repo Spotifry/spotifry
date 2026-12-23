@@ -1,0 +1,17 @@
+{
+  "sent": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "value": {"text": "a", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "b", "editedAt": 1}}
+  ],
+  "now": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "value": {"text": "a", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "mine", "editedAt": 1}}
+  ],
+  "ops": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "old": {"text": "a", "editedAt": 1}, "new": null},
+    {"kind": "note", "key": "bbbbbbbbbbb", "old": {"text": "b", "editedAt": 1}, "new": null}
+  ],
+  "after": [
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "mine", "editedAt": 1}}
+  ]
+}

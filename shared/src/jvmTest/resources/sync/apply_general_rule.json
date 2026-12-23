@@ -1,0 +1,22 @@
+{
+  "sent": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "value": {"text": "a", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "b", "editedAt": 1}},
+    {"kind": "note", "key": "ccccccccccc", "value": {"text": "c", "editedAt": 1}}
+  ],
+  "now": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "value": {"text": "a", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "new", "editedAt": 1}},
+    {"kind": "note", "key": "ccccccccccc", "value": {"text": "mine", "editedAt": 1}}
+  ],
+  "ops": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "old": {"text": "a", "editedAt": 1}, "new": {"text": "new", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "old": {"text": "b", "editedAt": 1}, "new": {"text": "new", "editedAt": 1}},
+    {"kind": "note", "key": "ccccccccccc", "old": {"text": "c", "editedAt": 1}, "new": {"text": "new", "editedAt": 1}}
+  ],
+  "after": [
+    {"kind": "note", "key": "aaaaaaaaaaa", "value": {"text": "new", "editedAt": 1}},
+    {"kind": "note", "key": "bbbbbbbbbbb", "value": {"text": "new", "editedAt": 1}},
+    {"kind": "note", "key": "ccccccccccc", "value": {"text": "mine", "editedAt": 1}}
+  ]
+}

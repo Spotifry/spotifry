@@ -1,0 +1,19 @@
+{
+  "sent": [
+    {"kind": "play", "key": "aaaaaaaaaaa", "value": {"count": 7, "lastPlayedAt": 10}},
+    {"kind": "history", "key": "aaaaaaaaaaa", "value": {"playedAt": 10}}
+  ],
+  "now": [
+    {"kind": "play", "key": "aaaaaaaaaaa", "value": {"count": 8, "lastPlayedAt": 30}},
+    {"kind": "history", "key": "aaaaaaaaaaa", "value": {"playedAt": 30}}
+  ],
+  "ops": [
+    {"kind": "cleared", "key": "listening", "old": null, "new": {"id": "cccccccccccccccccccccccccccccccc", "at": 20}},
+    {"kind": "play", "key": "aaaaaaaaaaa", "old": {"count": 7, "lastPlayedAt": 10}, "new": null}
+  ],
+  "after": [
+    {"kind": "cleared", "key": "listening", "value": {"id": "cccccccccccccccccccccccccccccccc", "at": 20}},
+    {"kind": "play", "key": "aaaaaaaaaaa", "value": {"count": 1, "lastPlayedAt": 30}},
+    {"kind": "history", "key": "aaaaaaaaaaa", "value": {"playedAt": 30}}
+  ]
+}

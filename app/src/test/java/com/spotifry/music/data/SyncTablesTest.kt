@@ -6,8 +6,15 @@ import androidx.test.core.app.ApplicationProvider
 import com.spotifry.music.data.db.AppDatabase
 import com.spotifry.music.data.db.create
 import com.spotifry.music.data.sync.ItemKey
+import com.spotifry.music.data.sync.SyncApply
 import com.spotifry.music.data.sync.SyncOutside
+import com.spotifry.music.data.sync.parseReply
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,5 +61,33 @@ class SyncTablesTest {
             assertTrue(runCatching { db.sync().clearListening("a".repeat(32), 1) }.isFailure)
             assertEquals(1, db.backup().plays().size)
         } finally { db.close() }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun a_sync_is_applied_in_androids_own_database() = runBlocking<Unit> {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val db = AppDatabase.create(context)
+        try {
+            val app = context.getSharedPreferences("app", Context.MODE_PRIVATE); val trims = context.getSharedPreferences("trims", Context.MODE_PRIVATE)
+            val outside = SyncOutside(app.asPrefs(), trims.asPrefs(), context.filesDir, context.filesDir, context.filesDir)
+            val settings = Settings(app)
+            val sync = SyncApply(db, outside, RestoreQueue(app, db.songs(), {}, { false }), settings, RadioFavourites(app.asPrefs()))
+            val uid = "1".repeat(32)
+            val ops = listOf(
+                """"kind":"artist","key":"x","new":{"name":"X","url":"u"}""", """"kind":"member","key":"$uid/a","new":{"addedAt":5}""", """"kind":"notSuggested","key":"a","new":true""", """"kind":"order","key":"$uid","new":["a"]""",
+                """"kind":"playlist","key":"$uid","new":{"name":"P","createdAt":1,"logoTint":true}""", """"kind":"trim","key":"a","new":"1,2"""",
+            )
+            val reply = parseReply("""{"syncId":"s1","ops":[${ops.joinToString { "{$it}" }}],"copy":{"set":[${ops.joinToString { "{${it.replace("\"new\"", "\"value\"")}}" }}],"gone":[]},"assign":{},"songs":[],"want":[]}""")
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL("CREATE TRIGGER stop BEFORE UPDATE ON sync_state BEGIN SELECT RAISE(ABORT, 'stop'); END")
+            assertTrue(runCatching { sync.apply(reply, db.sync().library(outside), emptyMap()) }.isFailure)
+            assertEquals(0, db.sync().library(outside).items.size)
+            sql.execSQL("DROP TRIGGER stop")
+            sync.apply(reply, db.sync().library(outside), emptyMap())
+            assertEquals(ops.size, db.sync().library(outside).items.size)
+            assertEquals(listOf("X"), settings.artists.value.map { it.name })
+            val changes = db.sync().changes(outside)
+            assertEquals(Triple(false, 0, 0), Triple(changes.first, changes.set.size, changes.gone.size))
+        } finally { db.close(); Dispatchers.resetMain() }
     }
 }

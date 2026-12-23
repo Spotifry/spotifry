@@ -14,15 +14,19 @@ data class ItemKey(val kind: String, val key: String)
 /** Everything that syncs, one row each. The value is [canonical] JSON, so equal values are equal text. */
 typealias Items = Map<ItemKey, String>
 
-private const val MAX_TEXT = 16 * 1024
+internal const val MAX_TEXT = 16 * 1024
 private const val MAX_PROFILE_TEXT = 4 * 1024
+internal fun maxText(k: ItemKey) = if (k.kind == "profile" && (k.key == Settings.NAME || k.key == Settings.BIO)) MAX_PROFILE_TEXT else MAX_TEXT
 /** Kinds whose key is a song id. */
-private val SONG_KEYED = setOf("saved", "note", "trim", "play", "history", "notSuggested", "lyricsShift", "lyricsPick")
-private val LISTENING = setOf("play", "listen", "history")
-private val CLEARED = ItemKey("cleared", "listening")
+internal val SONG_KEYED = setOf("saved", "note", "trim", "play", "history", "notSuggested", "lyricsShift", "lyricsPick")
+internal val LISTENING = setOf("play", "listen", "history")
+internal val CLEARED = ItemKey("cleared", "listening")
 
-private fun JSONObject.fields(): Map<String, Any?> = keys().asSequence().associateWith { opt(it) }
-private fun JSONArray.list(): List<Any?> = List(length()) { opt(it) }
+/** Clears are compared by this only: the two devices may hold another time for the same one. */
+internal fun clearId(marker: String?) = marker?.let { JSONObject(it).getString("id") }
+
+internal fun JSONObject.fields(): Map<String, Any?> = keys().asSequence().associateWith { opt(it) }
+internal fun JSONArray.list(): List<Any?> = List(length()) { opt(it) }
 
 /** JSON with sorted keys and without null fields: an absent field equals null. */
 fun canonical(value: Any?): String = when (value) {
@@ -38,7 +42,7 @@ fun canonical(value: Any?): String = when (value) {
     else -> JSONObject.quote(value as String)
 }
 
-private fun fits(value: Any?, max: Int = MAX_TEXT): Boolean = when (value) {
+internal fun fits(value: Any?, max: Int = MAX_TEXT): Boolean = when (value) {
     is String -> value.utf8Size() <= max
     is JSONObject -> fits(value.fields(), max)
     is JSONArray -> fits(value.list(), max)
@@ -69,14 +73,12 @@ class SyncLibrary(
         (k.kind == "member" || k.kind == "order") && ItemKey("playlist", k.key.substringBefore('/')) in leftOut
 }
 
-/** [first]: there is no shared copy, so syncId is sent as null. */
-class SyncChanges(val set: Items, val gone: Set<ItemKey>, val keep: Set<String>, val songs: List<Song>, val first: Boolean)
+/** [first]: there is no shared copy, so syncId is sent as null. [library]: what they were read from, for [SyncApply.apply]; reading it again could miss an edit. */
+class SyncChanges(val set: Items, val gone: Set<ItemKey>, val keep: Set<String>, val songs: List<Song>, val first: Boolean, val library: SyncLibrary)
 
 /** Without [SyncChanges.songs] and [SyncChanges.first], which only the database knows. */
 fun differences(copy: Items, now: SyncLibrary, localBefore: Map<String, Int>): SyncChanges {
-    // the two devices may hold another time for the same clear
-    fun clearId(items: Items) = items[CLEARED]?.let { JSONObject(it).getString("id") }
-    val cleared = clearId(now.items).let { it != null && it != clearId(copy) }
+    val cleared = clearId(now.items[CLEARED]).let { it != null && it != clearId(copy[CLEARED]) }
     val set = now.items.filter { (k, v) ->
         when (k.kind) {
             "saved" -> k !in copy // each device stamps its own download time
@@ -89,7 +91,7 @@ fun differences(copy: Items, now: SyncLibrary, localBefore: Map<String, Int>): S
         it.kind != "saved" && it.kind !in LISTENING && it != CLEARED && it !in now.items && !now.leavesOut(it) && it.kind !in now.unread
     }
     val keep = now.localCounts.filter { (uid, n) -> n > (localBefore[uid] ?: 0) && !uid.startsWith(NEW_PLAYLIST) }.keys
-    return SyncChanges(set, gone, keep, emptyList(), false)
+    return SyncChanges(set, gone, keep, emptyList(), false, now)
 }
 
 /** Before the id of a playlist the desktop hasn't given a uid yet. */
@@ -109,6 +111,8 @@ internal class FoundItems {
     val items = LinkedHashMap<ItemKey, String>()
     val leftOut = HashSet<ItemKey>()
     val unread = HashSet<String>()
+    /** Kinds kept in one list that can't be read at all, so nothing can be added to it either. */
+    val closed = HashSet<String>()
     /** Items with a picture that can't be sent, and the field it belongs in. */
     val missing = ArrayList<Pair<ItemKey, String>>()
 
@@ -116,14 +120,13 @@ internal class FoundItems {
     fun put(kind: String, key: String, value: Any?, song: String? = key.takeIf { kind in SONG_KEYED }) {
         val k = ItemKey(kind, key)
         if (k in items || k in leftOut) return
-        val max = if (kind == "profile" && (key == Settings.NAME || key == Settings.BIO)) MAX_PROFILE_TEXT else MAX_TEXT
-        if ((song == null || isSyncId(song)) && fits(key) && fits(value, max)) items[k] = canonical(value) else leftOut += k
+        if ((song == null || isSyncId(song)) && fits(key) && fits(value, maxText(k))) items[k] = canonical(value) else leftOut += k
     }
 
-    /** A setting kept per song: [value] is null when it has the wrong type. */
-    fun putStored(kind: String, song: String, value: Any?) {
+    /** A setting of its own: [value] is null when it has the wrong type. */
+    fun putStored(kind: String, key: String, value: Any?) {
         // a local: song never syncs, so it can't hold removals back
-        if (value != null) put(kind, song, value) else if (!song.startsWith(LOCAL_PREFIX)) unread += kind
+        if (value != null) put(kind, key, value) else if (!key.startsWith(LOCAL_PREFIX)) { unread += kind; leftOut += ItemKey(kind, key) }
     }
 
     /** A missing picture file is not a removal: the hash both devices last agreed on stays. */

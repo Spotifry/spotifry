@@ -6,9 +6,17 @@ import com.spotifry.music.player.EQ_PRESETS
 import com.spotifry.music.player.AUTOEQ_PREFIX
 import com.spotifry.music.player.eqFromOldBands
 import com.spotifry.music.data.source.AddOn
+import com.spotifry.music.data.source.addOnKey
+import com.spotifry.music.data.sync.ItemKey
+import com.spotifry.music.data.sync.SYNC_STAMP
+import com.spotifry.music.data.sync.SyncOp
+import com.spotifry.music.data.sync.editLines
+import com.spotifry.music.data.sync.editObjects
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import org.json.JSONObject
+import org.json.JSONTokener
 
 enum class ThemeMode { PHONE, LIGHT, DARK }
 
@@ -360,9 +368,8 @@ class Settings(private val prefs: Prefs) {
         prefs.edit().putString(LYRICS_OFF, _lyricsOff.value.joinToString(",")).apply()
     }
 
-    private val _lyricsShift = MutableStateFlow(
-        prefs.all.mapNotNull { (k, v) -> if (k.startsWith(LYRICS_SHIFT) && v is Int) k.removePrefix(LYRICS_SHIFT) to v else null }.toMap(),
-    )
+    private val _lyricsShift = MutableStateFlow(readLyricsShift())
+    private fun readLyricsShift() = prefs.all.mapNotNull { (k, v) -> if (k.startsWith(LYRICS_SHIFT) && v is Int) k.removePrefix(LYRICS_SHIFT) to v else null }.toMap()
     /** By song id: milliseconds its lyrics run earlier (negative: later) to meet the singing. Songs on time aren't kept. */
     val lyricsShift: StateFlow<Map<String, Int>> = _lyricsShift
     /** Kept within [LYRICS_SHIFT_MAX] either way; 0 forgets the song. */
@@ -372,9 +379,8 @@ class Settings(private val prefs: Prefs) {
         prefs.edit().apply { if (v == 0) remove(LYRICS_SHIFT + songId) else putInt(LYRICS_SHIFT + songId, v) }.apply()
     }
 
-    private val _lyricsPick = MutableStateFlow(
-        prefs.all.mapNotNull { (k, v) -> if (k.startsWith(LYRICS_PICK) && v is String) k.removePrefix(LYRICS_PICK) to v else null }.toMap(),
-    )
+    private val _lyricsPick = MutableStateFlow(readLyricsPick())
+    private fun readLyricsPick() = prefs.all.mapNotNull { (k, v) -> if (k.startsWith(LYRICS_PICK) && v is String) k.removePrefix(LYRICS_PICK) to v else null }.toMap()
     /** By song id: the lyrics source the listener chose for it in the Lyrics source sheet. Songs left on Automatic aren't kept. */
     val lyricsPick: StateFlow<Map<String, String>> = _lyricsPick
     /** A null [source] puts the song back on Automatic. */
@@ -388,18 +394,21 @@ class Settings(private val prefs: Prefs) {
     val firstLaunchSeen: StateFlow<Boolean> = _firstLaunchSeen
     fun markFirstLaunchSeen() { _firstLaunchSeen.value = true; prefs.edit().putBoolean(FIRST_LAUNCH_SEEN, true).apply() }
 
-    private val _name = MutableStateFlow(cleanName(prefs.getString(NAME, "").orEmpty()))
+    private val _name = MutableStateFlow(readName())
+    private fun readName() = cleanName(prefs.getString(NAME, "").orEmpty())
     /** What to call the listener (a name or nickname); empty when none was given. Only the Spotifried listener card uses it. */
     val name: StateFlow<String> = _name
     /** Saves [raw] as the name, cleaned and cut to [NAME_MAX] characters ([cleanName]); empty removes it. */
     fun setName(raw: String) { val n = cleanName(raw); _name.value = n; prefs.edit().putString(NAME, n).apply() }
 
-    private val _bio = MutableStateFlow(cleanName(prefs.getString(BIO, "").orEmpty(), BIO_MAX))
+    private val _bio = MutableStateFlow(readBio())
+    private fun readBio() = cleanName(prefs.getString(BIO, "").orEmpty(), BIO_MAX)
     /** One line about the listener, shown on the profile; empty when none. */
     val bio: StateFlow<String> = _bio
     fun setBio(raw: String) { val b = cleanName(raw, BIO_MAX); _bio.value = b; prefs.edit().putString(BIO, b).apply() }
 
-    private val _frame = MutableStateFlow(frameOf(prefs.getString(FRAME, "").orEmpty()))
+    private val _frame = MutableStateFlow(readFrame())
+    private fun readFrame() = frameOf(prefs.getString(FRAME, "").orEmpty())
     /** The frame around the profile photo; [FrameId.NONE] when none. */
     val frame: StateFlow<FrameId> = _frame
     fun setFrame(f: FrameId) { _frame.value = f; prefs.edit().putString(FRAME, f.id).apply() }
@@ -425,13 +434,68 @@ class Settings(private val prefs: Prefs) {
         line.split('\t').takeIf { it.size == 3 && it[0].isNotBlank() }?.let { PickedArtist(it[0], it[1], it[2].ifEmpty { null }) }
     }
 
-    private val _artistNames = MutableStateFlow(decodeArtistNames(prefs.getString(ARTIST_NAMES, null)))
+    private val _artistNames = MutableStateFlow(readArtistNames())
+    private fun readArtistNames() = decodeArtistNames(prefs.getString(ARTIST_NAMES, null))
     /** The name look of each favourite artist, by [PickedArtist.key]. Kept when an artist is unpicked, so picking it again brings the look back. */
     val artistNames: StateFlow<Map<String, NameLook>> = _artistNames
     fun setArtistName(key: String, look: NameLook) {
         val m = _artistNames.value + (key to look)
         _artistNames.value = m
         prefs.edit().putString(ARTIST_NAMES, encodeArtistNames(m)).apply()
+    }
+
+    /**
+     * Changes that sync brought, already checked against what is here: stored as received and shown at once, so the next edit
+     * keeps them. Main thread only, where the screens edit too. [logos]: the file of each new artist logo. [stamp] marks the file as synced.
+     */
+    fun applySynced(ops: List<SyncOp>, logos: Map<ItemKey, String> = emptyMap(), stamp: Boolean = false) {
+        val e = prefs.edit()
+        val texts = HashMap<String, String>()
+        fun edit(pref: String, change: (String) -> String) { texts[pref] = change(texts[pref] ?: prefs.getString(pref, null).orEmpty()) }
+        var names = _addOnNames.value
+        var notSuggested: Set<String>? = null
+        for (op in ops) {
+            val key = op.item.key
+            val new = op.new?.let { JSONTokener(it).nextValue() }
+            fun text(field: String) = (new as JSONObject).opt(field) as? String ?: ""
+            when (op.item.kind) {
+                "profile" -> if (new == null) e.remove(key) else e.putString(key, new as String)
+                "lyricsShift" -> if (new == null) e.remove(LYRICS_SHIFT + key) else e.putInt(LYRICS_SHIFT + key, (new as Number).toInt())
+                "lyricsPick" -> if (new == null) e.remove(LYRICS_PICK + key) else e.putString(LYRICS_PICK + key, new as String)
+                "notSuggested" -> notSuggested = (notSuggested ?: prefs.getStringSet(NOT_SUGGESTED, null).orEmpty()).let { if (new == null) it - key else it + key }
+                "artist" -> edit(ARTISTS) { s ->
+                    editLines(s, { it.size == 3 && PickedArtist(it[0], it[1], null).key == key }) { new?.let { listOf(text("name"), text("url"), text("thumbnailUrl")) } }
+                }
+                "artistName" -> edit(ARTIST_NAMES) { s ->
+                    editLines(s, { it.size == 5 && it[0] == key }) { now ->
+                        new?.let {
+                            val logo = if (text("logoFile").isEmpty()) "" else logos[op.item] ?: now?.get(3).orEmpty()
+                            listOf(key, text("show"), text("style"), logo, when ((it as JSONObject).opt("tint")) { true -> "1"; false -> "0"; else -> "" })
+                        }
+                    }
+                }
+                "addOn" -> edit(ADD_ONS) { s ->
+                    editObjects(s, "base", key, newFirst = false) { now ->
+                        new?.let {
+                            val name = text("name")
+                            val o = now ?: JSONObject().put("key", addOnKey(name, names.keys + _addOns.value.map { it.key })).put("base", key).put("version", "").put("on", false).put("wifiOnly", false)
+                            (o.opt("key") as? String)?.let { names = names + (it to name) }
+                            o.put("name", name)
+                        }
+                    }
+                }
+            }
+        }
+        texts.forEach { (pref, s) -> e.putString(pref, s) }
+        if (names != _addOnNames.value) e.putString(ADD_ON_NAMES, JSONObject(names).toString())
+        notSuggested?.let { e.putStringSet(NOT_SUGGESTED, it) }
+        if (stamp) e.putString(SYNC_STAMP, "1")
+        val written = e.commit()
+        _name.value = readName(); _bio.value = readBio(); _frame.value = readFrame()
+        _artists.value = readArtists(); _artistNames.value = readArtistNames()
+        _addOns.value = readAddOns(); _addOnNames.value = readAddOnNames(); _losslessOrder.value = fullOrder(readOrder())
+        _lyricsShift.value = readLyricsShift(); _lyricsPick.value = readLyricsPick()
+        check(written) { "settings not written" }
     }
 
     private val _fanartKey = MutableStateFlow(prefs.getString(FANART_KEY, "").orEmpty())
@@ -464,6 +528,8 @@ class Settings(private val prefs: Prefs) {
         /** The last radio station played (one JSON station), for Home's Radio tile. */
         const val RADIO_LAST = "radio_last"
         const val ARTIST_NAMES = "artist_names"
+        /** Songs marked "Not this song" (a set of ids). */
+        const val NOT_SUGGESTED = "not_suggested"
         /** The listener's fanart.tv account key: never in backups. */
         const val FANART_KEY = "fanart_key"
         const val NAME = "user_name"

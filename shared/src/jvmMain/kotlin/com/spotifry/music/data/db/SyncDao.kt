@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.SkipQueryVerification
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.spotifry.music.data.LOCAL_PREFIX
 import com.spotifry.music.data.source.Song
 import com.spotifry.music.data.sync.FoundItems
@@ -17,6 +18,7 @@ import com.spotifry.music.data.sync.differences
 import com.spotifry.music.data.sync.hasSyncDetails
 import com.spotifry.music.data.sync.isSyncId
 import com.spotifry.music.data.sync.songIds
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -48,17 +50,85 @@ abstract class SyncDao(private val db: AppDatabase) {
     @SkipQueryVerification @Query("DELETE FROM sync_cleared") protected abstract suspend fun dropCleared()
     @SkipQueryVerification @Query("INSERT INTO sync_cleared (id, at) VALUES (:id, :at)") protected abstract suspend fun insertCleared(id: String, at: Long)
 
-    suspend fun library(outside: SyncOutside): SyncLibrary = withContext(Dispatchers.IO) { listed(outside, outside.read(), read(startOver = false)) }
+    @SkipQueryVerification @Query("INSERT OR REPLACE INTO sync_playlists (uid, localId) VALUES (:uid, :localId)") abstract suspend fun putUid(uid: String, localId: Long)
+    @SkipQueryVerification @Query("DELETE FROM sync_playlists WHERE localId NOT IN (SELECT id FROM playlists)") protected abstract suspend fun dropUnusedUids()
+    @SkipQueryVerification @Query("INSERT OR REPLACE INTO sync_local (uid, count) VALUES (:uid, :count)") protected abstract suspend fun putLocalCount(uid: String, count: Int)
+    @SkipQueryVerification @Query("INSERT OR REPLACE INTO sync_copy (kind, `key`, value) VALUES (:kind, :key, :value)") protected abstract suspend fun putCopy(kind: String, key: String, value: String)
+    @SkipQueryVerification @Query("DELETE FROM sync_copy WHERE kind = :kind AND `key` = :key") protected abstract suspend fun dropCopy(kind: String, key: String)
+    @SkipQueryVerification @Query("INSERT OR IGNORE INTO sync_state (id) VALUES (1)") protected abstract suspend fun ensureState()
+    @SkipQueryVerification @Query("UPDATE sync_state SET syncId = :id") protected abstract suspend fun setSyncId(id: String)
+    @SkipQueryVerification @Query("SELECT body FROM sync_todo ORDER BY id") abstract suspend fun todo(): List<String>
+    @SkipQueryVerification @Query("INSERT INTO sync_todo (body) VALUES (:body)") protected abstract suspend fun addTodo(body: String)
+    @SkipQueryVerification @Query("DELETE FROM sync_todo") protected abstract suspend fun dropTodo()
+    @Query("DELETE FROM history WHERE playedAt <= :at") protected abstract suspend fun dropHistoryUpTo(at: Long)
+    @Query("DELETE FROM listens WHERE startedAt <= :at") protected abstract suspend fun dropListensUpTo(at: Long)
+    @Query("DELETE FROM plays WHERE songId = :songId") abstract suspend fun dropPlays(songId: String)
+    @Upsert abstract suspend fun put(e: PlayCountEntity)
+    @Upsert abstract suspend fun put(e: ListenEntity)
+    @Upsert abstract suspend fun put(e: PlaylistSongEntity)
+    /** The id of a new playlist. */
+    @Upsert abstract suspend fun put(e: PlaylistEntity): Long
+
+    suspend fun library(outside: SyncOutside): SyncLibrary = withContext(Dispatchers.IO) { listed(outside, outside.read(), read(), outside::pictureHash) }
+
+    /** What music.db holds now, for use inside [transaction]: reads no picture. */
+    internal suspend fun snapshot(outside: SyncOutside): Pair<SyncRead, SyncLibrary> = read().let { it to listed(outside, FoundItems(), it, outside::knownHash) }
+
+    /** Everything in [block] is saved together or not at all. */
+    @Transaction
+    open suspend fun transaction(block: suspend () -> Unit) = block()
+
+    /**
+     * Forgets the last sync, so the next one is a first sync, which removes nothing. For a lost stamp and a
+     * `restart` answer. The clear marker stays, and an unfinished sync_todo too: finish it before.
+     */
+    @Transaction
+    open suspend fun startOver() {
+        dropCopy()
+        dropUids()
+        dropLocalCounts()
+        dropSyncId()
+    }
+
+    /** The other device's clear. [at] 0 only takes over its marker. */
+    @Transaction
+    open suspend fun clearUpTo(id: String, at: Long) {
+        if (at > 0) { dropHistoryUpTo(at); dropListensUpTo(at) }
+        dropCleared()
+        insertCleared(id, at)
+    }
+
+    /** What both devices agreed on, and the [todo] rows for what is kept outside music.db. Part of the caller's [transaction]. */
+    @Transaction
+    open suspend fun agreed(syncId: String, set: Items, gone: Set<ItemKey>, localCounts: Map<String, Int>, todo: List<String>) {
+        gone.forEach { dropCopy(it.kind, it.key) }
+        set.forEach { (k, v) -> putCopy(k.kind, k.key, v) }
+        dropLocalCounts()
+        localCounts.forEach { (uid, n) -> putLocalCount(uid, n) }
+        dropUnusedUids()
+        ensureState()
+        setSyncId(syncId)
+        todo.forEach { addTodo(it) }
+    }
+
+    /** The [todo] rows are done. [notKept] couldn't be stored here: out of the copy, or the next sync would report them removed. */
+    @Transaction
+    open suspend fun finished(notKept: List<ItemKey>) {
+        notKept.forEach { dropCopy(it.kind, it.key) }
+        dropTodo()
+    }
 
     /** Forgets the last sync when a settings file lost its stamp. */
     suspend fun changes(outside: SyncOutside): SyncChanges = withContext(Dispatchers.IO) {
-        val startOver = !outside.stamped
+        // its settings aren't written yet, so they would look like fresh edits
+        check(todo().isEmpty()) { "the last sync isn't finished" }
+        val lost = !outside.stamped
         val found = outside.read()
-        val r = read(startOver)
-        val d = differences(r.copy, listed(outside, found, r), r.localBefore)
+        val r = read(lost, comparing = true)
+        val d = differences(r.copy, listed(outside, found, r, outside::pictureHash), r.localBefore)
         val named = d.set.flatMapTo(HashSet()) { (k, v) -> songIds(k, v) }
         val songs = r.songs.filter { it.id in named }.map { Song(it.id, it.title, it.artist, it.durationSec, it.thumbnailUrl) }.filter(::hasSyncDetails)
-        SyncChanges(d.set, d.gone, d.keep, songs, r.first)
+        SyncChanges(d.set, d.gone, d.keep, songs, r.first, d.library)
     }
 
     /** Clears what was listened to; the new marker ([id], random) tells the desktop to do the same. */
@@ -72,13 +142,9 @@ abstract class SyncDao(private val db: AppDatabase) {
     }
 
     @Transaction
-    protected open suspend fun read(startOver: Boolean): SyncRead {
-        if (startOver && syncId() != null) {
-            dropCopy()
-            dropUids()
-            dropLocalCounts()
-            dropSyncId()
-        }
+    protected open suspend fun read(lost: Boolean = false, comparing: Boolean = false): SyncRead {
+        // without a sync number there is no shared copy, whatever its table still holds
+        if (lost || comparing && syncId() == null) startOver()
         val b = db.backup()
         return SyncRead(
             b.songs(), b.playlists(), b.playlistSongs(), b.history(), b.plays(), b.listens(), b.notes(), clearedRow(), playlistRows(),
@@ -86,8 +152,8 @@ abstract class SyncDao(private val db: AppDatabase) {
         )
     }
 
-    /** Adds what music.db holds to [found]. Hashes pictures, so it runs after the transaction. */
-    private fun listed(outside: SyncOutside, found: FoundItems, r: SyncRead): SyncLibrary {
+    /** Adds what music.db holds to [found]. With a [hash] that reads pictures it must run after the transaction. */
+    private fun listed(outside: SyncOutside, found: FoundItems, r: SyncRead, hash: (File) -> String?): SyncLibrary {
         val uids = r.uids.associate { it.localId to it.uid }
         val rows = r.playlistSongs.groupBy { it.playlistId }
         val localCounts = HashMap<String, Int>()
@@ -97,7 +163,7 @@ abstract class SyncDao(private val db: AppDatabase) {
             val (local, songs) = rows[p.id].orEmpty().partition { it.songId.startsWith(LOCAL_PREFIX) }
             if (local.isNotEmpty()) localCounts[uid] = local.size
             val (cover, logo) = with(outside) {
-                found.picture(item, "cover", playlistCovers, p.cover) to found.picture(item, "nameLogo", playlistLogos, p.nameLogo)
+                found.picture(item, "cover", playlistCovers, p.cover, hash) to found.picture(item, "nameLogo", playlistLogos, p.nameLogo, hash)
             }
             found.put("playlist", uid, mapOf(
                 "name" to p.name, "createdAt" to p.createdAt, "nameStyle" to p.nameStyle, "nameShow" to p.nameShow, "logoTint" to p.logoTint,

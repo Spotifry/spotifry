@@ -7,6 +7,7 @@ import com.spotifry.music.data.db.PlayCountEntity
 import com.spotifry.music.data.db.SongDao
 import com.spotifry.music.data.db.SongEntity
 import com.spotifry.music.data.db.SongNoteEntity
+import com.spotifry.music.data.sync.SYNC_STAMP
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,7 @@ import java.io.InputStream
 const val DESKTOP_KEY_PREFIX = "desktop_"
 
 /** Keys in the `app` prefs that describe this phone or this install, not the listener's choices. */
-private fun aboutThisPhone(key: String) = key.startsWith(DESKTOP_KEY_PREFIX) || key == FIRST_LAUNCH_SEEN || key == UPDATE_LAST_CHECK || key == UPDATE_LATER || key.startsWith(PlaylistOrders.KEY_PREFIX) || key == Settings.FOR_YOU || key == Settings.FANART_KEY || key == Settings.PHOTO || key == Settings.BANNER || key == Settings.BADGES_SEEN
+private fun aboutThisPhone(key: String) = key.startsWith(DESKTOP_KEY_PREFIX) || key == FIRST_LAUNCH_SEEN || key == UPDATE_LAST_CHECK || key == UPDATE_LATER || key.startsWith(PlaylistOrders.KEY_PREFIX) || key == Settings.FOR_YOU || key == Settings.FANART_KEY || key == Settings.PHOTO || key == Settings.BANNER || key == Settings.BADGES_SEEN || key == SYNC_STAMP
 
 /**
  * What the app reads each setting as. Reading a pref as another type throws, and Settings reads them all as the app starts,
@@ -72,7 +73,7 @@ class Backups(
             },
             dao.history().filter { here(it.songId) }, dao.plays().filter { here(it.songId) }, dao.listens(),
             app.all.filterKeys { !aboutThisPhone(it) }.mapNotNull { (k, v) -> v?.let { k to it } }.toMap(),
-            trims.all.filterKeys(::here).mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
+            trims.all.filterKeys { here(it) && it != SYNC_STAMP }.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
             dao.notes().filter { here(it.songId) },
             decodeArtistNames(app.getString(Settings.ARTIST_NAMES, null)).values.mapNotNull { it.logoFile }.distinct()
                 .mapNotNull { n -> pngIn(artistLogos, n)?.let { n to it } }.toMap(),
@@ -101,7 +102,7 @@ class Backups(
         val saved = b.songs.filter { it.savedAt != null }.sortedBy { it.savedAt }.map { it.id }
         // oldest first: each download is stamped with its own time, so the Saved page comes back in its old order
         waiting.add(saved - dao.savedIds().toSet())
-        check(trims.edit().apply { b.trims.forEach { (k, v) -> if (!trims.contains(k)) putString(k, v) } }.commit()) { "trims not written" }
+        check(trims.edit().apply { b.trims.forEach { (k, v) -> if (!trims.contains(k)) putString(k, v) }; remove(SYNC_STAMP) }.commit()) { "trims not written" }
         val unusable = unusableSettings(b)
         check(app.edit().apply {
             // a backup without a name leaves this phone's name alone
@@ -114,6 +115,7 @@ class Backups(
             }
             // a playlist already on this phone keeps the order picked here
             b.playlists.zip(ids).forEach { (p, id) -> if (id.second) p.order?.let { putString(PlaylistOrders.key(id.first), it) } }
+            remove(SYNC_STAMP) // what the backup lacks was not removed by the listener: sync starts over
             putBoolean(FIRST_LAUNCH_SEEN, true) // a phone with a restored library has no use for the first-launch screens
             putString(Settings.BADGES_SEEN, BadgeSeen.ALL) // badges earned in the restored history are not news
         }.commit()) { "settings not written" }
@@ -182,18 +184,20 @@ class RestoreQueue(
     val status: StateFlow<RestoreStatus> = _status
     private var job: Job? = null
 
-    private fun store(list: List<String>) {
-        _ids.value = list
-        prefs.edit().putString(KEY, list.joinToString("\n")).apply()
+    /** Always called under the lock: sync adds songs while the queue takes off the ones it is done with. */
+    private fun change(edit: (List<String>) -> List<String>): Prefs.Editor {
+        _ids.value = edit(_ids.value)
+        return prefs.edit().putString(KEY, _ids.value.joinToString("\n"))
     }
 
     /** Written at once: the app exits right after a restore. */
     fun add(new: List<String>) {
-        _ids.value = (_ids.value + new).distinct()
-        check(prefs.edit().putString(KEY, _ids.value.joinToString("\n")).commit()) { "list not written" }
+        check(synchronized(this) { change { (it + new).distinct() }.commit() }) { "list not written" }
     }
 
-    fun forget() { stop(); store(emptyList()) }
+    private fun drop(id: String) = synchronized(this) { change { it - id }.apply() }
+
+    fun forget() { stop(); synchronized(this) { change { emptyList() }.apply() } }
 
     fun start(wifiOnly: Boolean) {
         if (job?.isActive == true) return
@@ -210,9 +214,9 @@ class RestoreQueue(
         for (id in _ids.value) {
             if (wifiOnly && metered()) { _status.value = RestoreStatus.NeedsWifi; return }
             val row = songs.get(id)
-            if (row == null || row.isSaved) { store(_ids.value - id); continue }
+            if (row == null || row.isSaved) { drop(id); continue }
             save(row.toSong())
-            if (songs.get(id)?.isSaved == true) { store(_ids.value - id); inARow = 0; continue }
+            if (songs.get(id)?.isSaved == true) { drop(id); inARow = 0; continue }
             failed++
             // the connection is gone, not the songs: stop before every song in the list reports a failure
             if (++inARow == MAX_FAILS_IN_A_ROW) break

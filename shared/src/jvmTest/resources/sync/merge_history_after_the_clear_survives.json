@@ -1,0 +1,56 @@
+{
+  "copy": [
+    {"kind": "history", "key": "a", "value": {"playedAt": 10}},
+    {"kind": "history", "key": "b", "value": {"playedAt": 11}},
+    {"kind": "listen", "key": "10", "value": {"songId": "a", "secondsHeard": 40, "skipped": false}},
+    {"kind": "listen", "key": "11", "value": {"songId": "b", "secondsHeard": 40, "skipped": false}}
+  ],
+  "phone": {
+    "set": [
+      {"kind": "cleared", "key": "listening", "value": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": 50}},
+      {"kind": "listen", "key": "48", "value": {"songId": "c", "secondsHeard": 60, "skipped": false}},
+      {"kind": "history", "key": "c", "value": {"playedAt": 48}}
+    ],
+    "gone": [],
+    "keep": []
+  },
+  "desktop": {
+    "set": [
+      {"kind": "history", "key": "b", "value": {"playedAt": 60}},
+      {"kind": "history", "key": "d", "value": {"playedAt": 40}},
+      {"kind": "listen", "key": "60", "value": {"songId": "b", "secondsHeard": 40, "skipped": false}},
+      {"kind": "listen", "key": "40", "value": {"songId": "d", "secondsHeard": 40, "skipped": false}}
+    ],
+    "gone": [],
+    "keep": []
+  },
+  "first": false,
+  "ignoreRemovals": [],
+  "result": {
+    "phone": [
+      {"kind": "history", "key": "b", "old": null, "new": {"playedAt": 60}},
+      {"kind": "listen", "key": "60", "old": null, "new": {"songId": "b", "secondsHeard": 40, "skipped": false}}
+    ],
+    "desktop": [
+      {"kind": "cleared", "key": "listening", "old": null, "new": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": 50}},
+      {"kind": "history", "key": "c", "old": null, "new": {"playedAt": 48}},
+      {"kind": "listen", "key": "48", "old": null, "new": {"songId": "c", "secondsHeard": 60, "skipped": false}}
+    ],
+    "copy": {
+      "set": [
+        {"kind": "cleared", "key": "listening", "value": {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "at": 50}},
+        {"kind": "history", "key": "b", "value": {"playedAt": 60}},
+        {"kind": "history", "key": "c", "value": {"playedAt": 48}},
+        {"kind": "listen", "key": "48", "value": {"songId": "c", "secondsHeard": 60, "skipped": false}},
+        {"kind": "listen", "key": "60", "value": {"songId": "b", "secondsHeard": 40, "skipped": false}}
+      ],
+      "gone": [
+        {"kind": "history", "key": "a"},
+        {"kind": "listen", "key": "10"},
+        {"kind": "listen", "key": "11"}
+      ]
+    },
+    "assignPhone": {},
+    "assignDesktop": {}
+  }
+}

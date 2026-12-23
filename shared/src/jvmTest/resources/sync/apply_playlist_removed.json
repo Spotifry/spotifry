@@ -1,0 +1,18 @@
+{
+  "sent": [
+    {"kind": "playlist", "key": "11111111111111111111111111111111", "value": {"name": "Old", "createdAt": 1, "logoTint": true}},
+    {"kind": "order", "key": "11111111111111111111111111111111", "value": ["aaaaaaaaaaa"]},
+    {"kind": "member", "key": "11111111111111111111111111111111/aaaaaaaaaaa", "value": {"addedAt": 1}}
+  ],
+  "now": [
+    {"kind": "playlist", "key": "11111111111111111111111111111111", "value": {"name": "Old", "createdAt": 1, "logoTint": true}},
+    {"kind": "order", "key": "11111111111111111111111111111111", "value": ["aaaaaaaaaaa"]},
+    {"kind": "member", "key": "11111111111111111111111111111111/aaaaaaaaaaa", "value": {"addedAt": 1}}
+  ],
+  "ops": [
+    {"kind": "member", "key": "11111111111111111111111111111111/aaaaaaaaaaa", "old": {"addedAt": 1}, "new": null},
+    {"kind": "order", "key": "11111111111111111111111111111111", "old": ["aaaaaaaaaaa"], "new": null},
+    {"kind": "playlist", "key": "11111111111111111111111111111111", "old": {"name": "Old", "createdAt": 1, "logoTint": true}, "new": null}
+  ],
+  "after": []
+}

@@ -1,0 +1,12 @@
+{
+  "sent": [],
+  "now": [
+    {"kind": "play", "key": "aaaaaaaaaaa", "value": {"count": 1, "lastPlayedAt": 5}}
+  ],
+  "ops": [
+    {"kind": "play", "key": "aaaaaaaaaaa", "old": null, "new": {"count": 3, "lastPlayedAt": 9}}
+  ],
+  "after": [
+    {"kind": "play", "key": "aaaaaaaaaaa", "value": {"count": 4, "lastPlayedAt": 5}}
+  ]
+}
