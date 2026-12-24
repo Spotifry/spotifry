@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -147,6 +148,8 @@ fun NowPlayingContent(
     onMove: (Int, Int) -> Unit = { _, _ -> }, onRemove: (Int) -> Unit = {},
     /** A live radio station is playing: whether it is in Your stations, and the star that adds or removes it. */
     starred: Boolean = false, onStar: () -> Unit = {},
+    /** The TV or speaker the music plays on; null is the phone. */
+    onTv: String? = null,
 ) {
     val song = state.current ?: return
     val live = song.isRadio
@@ -221,11 +224,11 @@ fun NowPlayingContent(
                         ProgressBar(state, position, Modifier.padding(horizontal = 12.dp).padding(top = 8.dp), onSeek, onTrim, onQuality)
                         Controls(state, onToggle, onNext, onPrev, onShuffle, onRepeat, Modifier.padding(top = 16.dp))
                     }
-                    Tools(m, output, onMode, onOutput, Modifier.padding(top = 16.dp), live)
+                    Tools(m, output, onMode, onOutput, Modifier.padding(top = 16.dp), live, onTv)
                 }
             } else ModeView(
                 m, state, lyrics, onRetryLyrics, position, speed, lyricsShift, onLyricsShift, onLyricsSource, onSeek, onTrim, onQuality,
-                onToggle, onNext, onPrev, onShuffle, onRepeat, onMore, onMode, output, onOutput, saved, onPick, onSuggestionMore, onMove, onRemove, top,
+                onToggle, onNext, onPrev, onShuffle, onRepeat, onMore, onMode, output, onOutput, saved, onPick, onSuggestionMore, onMove, onRemove, top, onTv,
             )
         }
     }
@@ -352,20 +355,24 @@ private fun RoundMore(onMore: () -> Unit) {
  * can't push the row around. The mode buttons show a rounded square while their mode is open; a second tap goes back to the cover.
  */
 @Composable
-private fun Tools(mode: NowPlayingMode, output: OutputInfo, onMode: (NowPlayingMode) -> Unit, onOutput: () -> Unit, modifier: Modifier, live: Boolean = false) {
+private fun Tools(mode: NowPlayingMode, output: OutputInfo, onMode: (NowPlayingMode) -> Unit, onOutput: () -> Unit, modifier: Modifier, live: Boolean = false, onTv: String? = null) {
+    val outName = onTv ?: output.name
+    // filled like an open mode button while the music plays somewhere else
+    val outInk = if (onTv != null) LocalContentColor.current else Faint
     Row(modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.Top) {
         // a live station has no lyrics and no queue
         if (live) Spacer(Modifier.size(48.dp)) else
         ModeButton(Icons.LyricsBubble, "Lyrics", mode == NowPlayingMode.Lyrics) { onMode(if (mode == NowPlayingMode.Lyrics) NowPlayingMode.Cover else NowPlayingMode.Lyrics) }
         androidx.compose.foundation.layout.Column(
-            Modifier.weight(1f).padding(horizontal = 12.dp).clip(RoundedCornerShape(14.dp))
+            Modifier.weight(1f).padding(horizontal = 12.dp).then(if (onTv != null) Modifier.wrapContentWidth() else Modifier).clip(RoundedCornerShape(14.dp))
+                .then(if (onTv != null) Modifier.background(Dim).padding(horizontal = 16.dp) else Modifier)
                 .clickable(role = Role.Button, onClickLabel = "Change output", onClick = onOutput)
-                .semantics(mergeDescendants = true) { contentDescription = "Audio output: ${output.name}" },
+                .semantics(mergeDescendants = true) { contentDescription = "Audio output: $outName" },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.size(48.dp), Alignment.Center) { Icon(outputIcon(output.look), null, Modifier.size(22.dp), tint = Faint) }
-            Text(output.name, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = Faint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 4.dp))
+            Box(if (onTv != null) Modifier.padding(top = 9.dp, bottom = 5.dp) else Modifier.size(48.dp), Alignment.Center) { Icon(if (onTv != null) Icons.TvSpeaker else outputIcon(output.look), null, Modifier.size(22.dp), tint = outInk) }
+            Text(outName, style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = outInk, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = if (onTv != null) 8.dp else 4.dp))
         }
         if (live) Spacer(Modifier.size(48.dp)) else
         ModeButton(Icons.Queue, "Queue", mode == NowPlayingMode.Queue) { onMode(if (mode == NowPlayingMode.Queue) NowPlayingMode.Cover else NowPlayingMode.Queue) }
@@ -424,7 +431,7 @@ private fun ModeView(
     shift: Int, onShift: (Int) -> Unit, onSource: () -> Unit, onSeek: (Long) -> Unit, onTrim: () -> Unit, onQuality: () -> Unit,
     onToggle: () -> Unit, onNext: () -> Unit, onPrev: () -> Unit, onShuffle: () -> Unit, onRepeat: () -> Unit, onMore: () -> Unit,
     onMode: (NowPlayingMode) -> Unit, output: OutputInfo, onOutput: () -> Unit,
-    saved: Set<String>, onPick: (Int) -> Unit, onSuggestionMore: (Int) -> Unit, onMove: (Int, Int) -> Unit, onRemove: (Int) -> Unit, rowColor: Color,
+    saved: Set<String>, onPick: (Int) -> Unit, onSuggestionMore: (Int) -> Unit, onMove: (Int, Int) -> Unit, onRemove: (Int) -> Unit, rowColor: Color, onTv: String?,
 ) {
     val song = state.current ?: return
     val hider = remember(mode) { Hider() }
@@ -499,7 +506,7 @@ private fun ModeView(
                 ProgressBar(state, position, Modifier.padding(horizontal = 12.dp), onSeek, onTrim, onQuality)
                 if (mode == NowPlayingMode.Queue) {
                     Controls(state, onToggle, onNext, onPrev, onShuffle, onRepeat, Modifier.padding(top = 6.dp))
-                    Tools(mode, output, onMode, onOutput, Modifier.padding(top = 12.dp))
+                    Tools(mode, output, onMode, onOutput, Modifier.padding(top = 12.dp), onTv = onTv)
                 }
             }
         }

@@ -31,11 +31,11 @@ class RendererControl(client: OkHttpClient, private val renderer: Renderer) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     /** Tells the TV which song to play next. The TV only starts after [play]. */
-    suspend fun load(url: String, title: String, artist: String?, mimeType: String) {
+    suspend fun load(url: String, title: String, artist: String?, mimeType: String, cover: String? = null) {
         transport(
             "SetAVTransportURI",
             "CurrentURI" to url,
-            "CurrentURIMetaData" to metadata(url, title, artist, mimeType),
+            "CurrentURIMetaData" to metadata(url, title, artist, mimeType, cover),
         )
     }
 
@@ -117,11 +117,12 @@ class RendererControl(client: OkHttpClient, private val renderer: Renderer) {
          * What the TV shows while the song plays. Many TVs refuse a song without it, and most need the type in
          * protocolInfo to know they can play it.
          */
-        fun metadata(url: String, title: String, artist: String?, mimeType: String) = buildString {
+        fun metadata(url: String, title: String, artist: String?, mimeType: String, cover: String? = null) = buildString {
             append("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">")
             append("<item id=\"0\" parentID=\"-1\" restricted=\"1\">")
             append("<dc:title>").append(escape(title)).append("</dc:title>")
             if (!artist.isNullOrBlank()) append("<upnp:artist>").append(escape(artist)).append("</upnp:artist>")
+            if (cover != null) append("<upnp:albumArtURI>").append(escape(cover)).append("</upnp:albumArtURI>")
             append("<upnp:class>object.item.audioItem.musicTrack</upnp:class>")
             append("<res protocolInfo=\"http-get:*:").append(escape(mimeType)).append(":*\">").append(escape(url)).append("</res>")
             append("</item></DIDL-Lite>")

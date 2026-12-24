@@ -63,7 +63,10 @@ import com.spotifry.music.ui.theme.barGlass
  * ring round the cover, and a tap anywhere still opens the player.
  */
 @Composable
-fun MiniPlayer(state: PlayerUiState, position: () -> Long, onToggle: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier, fold: Float = 0f, width: Dp = Dp.Unspecified) {
+fun MiniPlayer(state: PlayerUiState, position: () -> Long, onToggle: () -> Unit, onNext: () -> Unit, onOpen: () -> Unit, modifier: Modifier = Modifier, fold: Float = 0f, width: Dp = Dp.Unspecified,
+    /** The TV or speaker playing it, shown in the artist's place; [lostTv] is one that stopped answering. */
+    onTv: String? = null, lostTv: String? = null,
+) {
     val song = state.current ?: return
     val shape = RoundedCornerShape(32.dp)
     val still = rememberStill()
@@ -103,7 +106,12 @@ fun MiniPlayer(state: PlayerUiState, position: () -> Long, onToggle: () -> Unit,
             val rest = (1f - fold * 2.5f).coerceIn(0f, 1f)
             Column(Modifier.weight(1f).alpha(rest)) {
                 Text(song.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (rememberSlow(state.loading)) SLOW_TEXT else song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val slow = rememberSlow(state.loading)
+                if (lostTv != null) Text("Lost $lostTv", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else if (onTv != null && !slow) Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.TvSpeaker, "Playing on", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(onTv, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else Text(if (slow) SLOW_TEXT else song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!folded) {
                 IconButton(onToggle, Modifier.size(48.dp).alpha(rest)) { PlayGlyph(state, 24.dp, MaterialTheme.colorScheme.onSurface) }

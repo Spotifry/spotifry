@@ -96,6 +96,8 @@ class PlaybackService : MediaLibraryService() {
     private var muffleGain = 1f
     private val muffle = Muffle({ v -> mainSweep?.set(v.mode, v.hz); muffleGain = v.gain; wakeTick.trySend(Unit) }, { join?.tailSong != null })
     private var muffleJob: kotlinx.coroutines.Job? = null
+    /** Plays on a TV or speaker while connected to one; null when the phone plays. */
+    private var tv: TvPlayer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -146,9 +148,17 @@ class PlaybackService : MediaLibraryService() {
             kotlinx.coroutines.flow.combine(c.settings.mono, c.settings.spatial) { m, sp -> m to sp }.collect { (m, sp) -> spatial.set(m, sp); tailSpatial?.set(m, sp) }
         }
         scope.launch { kotlinx.coroutines.flow.combine(c.settings.tune, c.settings.compare) { t, cmp -> if (cmp) com.spotifry.music.player.FineTuneSetting() else t }.collect { tune.set(it); tailTune?.set(it) } }
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playingNow.value = isPlaying; wakeTick.trySend(Unit) }
-        })
+        /** What is heard: the TV while connected, else the phone. */
+        fun heard(): Player = tv ?: player
+        val playState = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playingNow.value = heard().isPlaying
+                wakeTick.trySend(Unit)
+                // the phone plays again: the message about a lost TV is answered
+                if (isPlaying) c.casting.forgetLost()
+            }
+        }
+        player.addListener(playState)
         // not immediate: a wake must run after the listener that sent it has finished, never inside it
         scope.launch(Dispatchers.Main) {
             // ponytail: polls the position 20 times a second while a fade is set and music plays; a timer per song end if battery shows it
@@ -420,9 +430,10 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             c.discord.follow {
                 val item = player.currentMediaItem
-                if (item == null || !player.playWhenReady || player.playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_IDLE) null
+                val p = heard()
+                if (item == null || !p.playWhenReady || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE) null
                 else item.toSong().let { s ->
-                    com.spotifry.music.data.discord.DiscordActivity.of(s.id, s.title, s.artist, s.thumbnailUrl, player.currentPosition, player.duration.coerceAtLeast(0), System.currentTimeMillis())
+                    com.spotifry.music.data.discord.DiscordActivity.of(s.id, s.title, s.artist, s.thumbnailUrl, p.currentPosition, p.duration.coerceAtLeast(0), System.currentTimeMillis())
                 }
             }
         }
@@ -455,9 +466,10 @@ class PlaybackService : MediaLibraryService() {
         }
         // the home screen widget follows the song, play/pause and the chosen colours
         var coverFor: String? = null
-        player.addListener(object : Player.Listener {
-            override fun onEvents(p: Player, events: Player.Events) {
+        val widget = object : Player.Listener {
+            override fun onEvents(from: Player, events: Player.Events) {
                 if (!events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED)) return
+                val p = heard()
                 val item = p.currentMediaItem ?: return
                 val m = p.mediaMetadata
                 Widget.show(this@PlaybackService, item.mediaId, m.title?.toString().orEmpty(), m.artist?.toString().orEmpty(), p.isPlaying)
@@ -470,7 +482,11 @@ class PlaybackService : MediaLibraryService() {
                     }, androidx.core.content.ContextCompat.getMainExecutor(this@PlaybackService))
                 }
             }
-        })
+        }
+        player.addListener(widget)
+        val tvSongs = TvSongs(dataSource, DefaultDataSource.Factory(this, http), coverSource, c.source::resolveAac, c.resolver::invalidate)
+        c.casting.host = castHost(player, tvSongs, listOf(playState, widget))
+        scope.launch { c.casting.state.map { it.volume }.distinctUntilChanged().collect { v -> if (v != null) tv?.volumeIs(v) } }
         scope.launch {
             kotlinx.coroutines.flow.combine(c.settings.theme, c.settings.accent, c.settings.accentColor, c.settings.pureBlack) { _, _, _, _ -> }
                 .collect { Widget.draw(this@PlaybackService) }
@@ -480,18 +496,86 @@ class PlaybackService : MediaLibraryService() {
             while (true) {
                 delay(1_000)
                 val id = player.currentMediaItem?.mediaId?.takeUnless(::isRadioId)
-                if (plays.tick(id, player.isPlaying, 1_000) && id != null) {
+                if (plays.tick(id, heard().isPlaying, 1_000) && id != null) {
                     launch(Dispatchers.IO) { c.db.plays().count(id, System.currentTimeMillis()) }
                     player.currentMediaItem?.toSong()?.let { song -> launch(Dispatchers.IO) { c.upgrader.onHeard(song) } }
                 }
                 val at = android.os.SystemClock.elapsedRealtime()
-                c.listenLog.write(listens.tick(join?.tailSong ?: id, player.isPlaying || join?.tailHeard == true, at - last))
+                c.listenLog.write(listens.tick(join?.tailSong ?: id, heard().isPlaying || join?.tailHeard == true, at - last))
                 last = at
                 // nothing sounding: this tick has written what was heard, so sleep until play starts again
-                if (!player.isPlaying && join?.tailHeard != true) {
+                if (!heard().isPlaying && join?.tailHeard != true) {
                     playingNow.first { it }
                     last = android.os.SystemClock.elapsedRealtime()
                 }
+            }
+        }
+    }
+
+    /**
+     * Moves the music to a TV or speaker and back. The session gets the TV's player only while connected, so playing on the
+     * phone goes the way it always did. [listeners] hear both.
+     */
+    private fun castHost(player: ExoPlayer, songs: TvSongs, listeners: List<Player.Listener>) = object : Casting.Host {
+        private val c = (application as MusicApp).container
+        // the phone sends the music, so it and its Wi-Fi stay awake while the TV plays, screen off or not
+        private val awake = getSystemService(android.os.PowerManager::class.java).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "spotifry:tv").apply { setReferenceCounted(false) }
+        @Suppress("DEPRECATION")
+        private val wifi = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "spotifry:tv").apply { setReferenceCounted(false) }
+        @android.annotation.SuppressLint("WakelockTimeout") // let go on pause, on leaving and when the TV is gone
+        private fun stayAwake(on: Boolean) { if (on) { awake.acquire(); wifi.acquire() } else { awake.release(); wifi.release() } }
+        private val lock = object : Player.Listener { override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = stayAwake(playWhenReady) }
+
+        override suspend fun start(control: com.spotifry.music.data.cast.RendererControl, device: com.spotifry.music.data.cast.Renderer, volume: Int?, play: Boolean) {
+            val goOn = play || (tv?.isWanted ?: player.playWhenReady)
+            // from one device to another: until the new one answers, the phone has the song, paused
+            if (tv != null) { back(stopTv = true); c.casting.ended(null) }
+            val wasPlaying = player.playWhenReady
+            val host = java.net.URI(device.transport).host
+            val server = withContext(Dispatchers.IO) { com.spotifry.music.data.cast.SongServer(com.spotifry.music.data.cast.SongServer.addressTowards(host)) }
+            val next = TvPlayer(player, control, songs, server, scope, volume, events)
+            try { next.begin(goOn && player.mediaItemCount > 0) } catch (e: Throwable) {
+                next.finish(stopTv = false)
+                if (wasPlaying) player.play()
+                throw e
+            }
+            tv = next
+            (listeners + lock).forEach(next::addListener)
+            c.sleepTimer.elsewhere = next
+            stayAwake(next.playWhenReady)
+            session?.player = next
+        }
+
+        override fun stop(play: Boolean) {
+            val goOn = play || tv?.isWanted == true
+            back(stopTv = true)
+            if (goOn) { if (needsPrepare(player.playbackState)) player.prepare(); player.play() }
+        }
+
+        private fun back(stopTv: Boolean) {
+            val old = tv ?: return
+            tv = null
+            c.sleepTimer.elsewhere = null
+            (listeners + lock).forEach(old::removeListener)
+            stayAwake(false)
+            old.finish(stopTv)
+            session?.player = player
+            playingNow.value = player.isPlaying
+        }
+
+        private val events = object : TvPlayer.Events {
+            override fun movingOn() { movedByFailure = true }
+            override fun again(id: String) { plays.restart(id.takeUnless(::isRadioId)); c.listenLog.write(listens.moved(id, byListener = false)) }
+            override fun stoppedAtEnd() = c.sleepTimer.off()
+            override fun cantPlay(title: String) { c.events.notOnTv.tryEmit(title) }
+            override fun sendsAac(on: Boolean) = c.casting.sendsAac(on)
+            override fun volumeIs(percent: Int) = c.casting.volumeIs(percent)
+            override fun setVolume(percent: Int) = c.casting.setVolume(percent)
+            override fun lost(title: String, positionMs: Long) {
+                val device = c.casting.state.value.on ?: return
+                back(stopTv = false)
+                c.casting.ended(com.spotifry.music.player.LostTv(device, title, positionMs))
             }
         }
     }
@@ -750,6 +834,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         (application as MusicApp).container.listenLog.write(listens.moved(null, byListener = false))
+        (application as MusicApp).container.casting.run { if (tv != null) leave(); host = null }
         scope.cancel()
         join?.release()
         (application as MusicApp).container.sleepTimer.detach()

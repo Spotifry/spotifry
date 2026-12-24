@@ -17,4 +17,6 @@ class PlaybackEvents {
     val failed = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** Songs YouTube has no copy of any more (removed, blocked): the connection is not the problem. */
     val gone = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Songs the connected TV or speaker refused. */
+    val notOnTv = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
 }

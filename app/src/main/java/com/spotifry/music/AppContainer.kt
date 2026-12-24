@@ -112,6 +112,8 @@ class AppContainer(private val context: Context) {
     val listenLog = com.spotifry.music.data.ListenLog(db.listens())
     val events = PlaybackEvents()
     val sleepTimer = com.spotifry.music.player.SleepTimer()
+    /** Playing on a TV or speaker on the same Wi-Fi. */
+    val casting by lazy { com.spotifry.music.player.Casting(client) }
     /** Live picture of the sound, drawn on the Equalizer page. */
     val spectrum = com.spotifry.music.player.SpectrumTap()
     /** What the player says about the sound now, for the Audio pipeline sheet. */

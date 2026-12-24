@@ -314,7 +314,9 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val lyricsShifts by c.settings.lyricsShift.collectAsStateWithLifecycle()
     val lyricsPicks by c.settings.lyricsPick.collectAsStateWithLifecycle()
     val pitch by c.settings.pitch.collectAsStateWithLifecycle()
-    val speedLabel = com.spotifry.music.data.speedPitchLabel(speed, pitch)
+    val tv by c.casting.state.collectAsStateWithLifecycle()
+    // a TV plays at its own speed, always normal
+    val speedLabel = if (tv.on != null) null else com.spotifry.music.data.speedPitchLabel(speed, pitch)
 
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
     var addTo by remember { mutableStateOf<Song?>(null) }
@@ -361,6 +363,9 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     }
     LaunchedEffect(Unit) {
         c.events.gone.collect { snackbar.showSnackbar("$it isn't available on YouTube any more.") }
+    }
+    LaunchedEffect(Unit) {
+        c.events.notOnTv.collect { snackbar.showSnackbar("${c.casting.state.value.on?.name ?: "The device"} can't play $it.") }
     }
 
     // the first time something plays, ask once for permission to show the lock-screen controls
@@ -713,7 +718,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                     val bar = @Composable {
                         CompositionLocalProvider(com.spotifry.music.ui.theme.LocalBarHaze provides haze.takeUnless { com.spotifry.music.ui.theme.LocalPerformance.current }) {
                             FadeBar(barTabs, route, goTo, mini, Modifier.align(Alignment.BottomCenter), folded = fold.folded) { f, w ->
-                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, fold = f, width = w)
+                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, fold = f, width = w, onTv = tv.on?.name, lostTv = tv.lost?.device?.name)
                             }
                         }
                     }
@@ -735,7 +740,8 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                 KeepScreenOn(keepScreenOn && player.wantsPlay)
                 val radioStars by c.radioFavourites.stations.collectAsStateWithLifecycle()
                 NowPlayingContent(
-                    player, save,
+                    // the label says what is heard, and the TV gets AAC when it can't play the phone's copy
+                    if (tv.asAac) player.copy(quality = "AAC") else player, save,
                     onClose = { showPlayer = false }, onToggle = c.player::toggle, onNext = c.player::next, onPrev = c.player::previous,
                     onSeek = c.player::seekTo, onShuffle = c.player::cycleShuffle, onRepeat = c.player::cycleRepeat,
                     starred = player.current?.let { s -> radioStars.any { "radio:" + it.uuid == s.id } } == true,
@@ -745,13 +751,13 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                     lyrics = lyrics, onRetryLyrics = npVm::retryLyrics, mode = npMode, onMode = { npMode = it },
                     position = position,
                     sleep = sleep, sleepLeft = c.sleepTimer::remainingMs, onSleep = { showSleep = true },
-                    speedLabel = speedLabel, onSpeed = { showSpeed = true }, speed = speed,
-                    onSuggestionMore = suggestionMenu, onTrim = { showTrim = true }, onQuality = { showAudioPath = true },
+                    speedLabel = speedLabel, onSpeed = { showSpeed = true }, speed = if (tv.on != null) 1f else speed,
+                    onSuggestionMore = suggestionMenu, onTrim = { showTrim = true }, onQuality = { if (tv.on != null) showOutput = true else showAudioPath = true },
                     lyricsShift = player.current?.let { lyricsShifts[it.id] } ?: 0,
                     onLyricsShift = { ms -> player.current?.let { c.settings.setLyricsShift(it.id, ms) } },
                     onLyricsSource = { showLyricsSource = true; npVm.checkSources() },
                     note = note, onNote = { player.current?.let { editNote = it to note.orEmpty() } },
-                    onOutput = { showOutput = true }, onMove = c.player::move,
+                    onOutput = { showOutput = true }, onTv = tv.on?.name, onMove = c.player::move,
                     onRemove = { i ->
                         val s = player.queue[i]
                         // with shuffle on, Undo also needs what was still to come, to put the song back in its place
@@ -912,7 +918,14 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
         if (showSpeed) com.spotifry.music.ui.SpeedPitchSheet(speed, pitch, c.settings::setSpeed, c.settings::setPitch) { showSpeed = false }
         shareSong?.let { s -> ShareSongSheet(s, { picture = ShareTarget.of(s) }) { shareSong = null } }
         sharePlaylist?.let { t -> SharePlaylistSheet(t, { picture = t }, { sharePlaylist = null }, { PlaylistLink.make(c.client, t.title, t.songs) }) }
+        tv.lost?.takeIf { showPlayer }?.let { lost ->
+            com.spotifry.music.ui.nowplaying.LostTvSheet(
+                lost, onPhone = { c.casting.forgetLost(); if (!player.isPlaying) c.player.toggle() },
+                onRetry = { c.casting.forgetLost(); c.casting.connect(lost.device, play = true); showOutput = true }, onDismiss = c.casting::forgetLost,
+            )
+        }
         if (showOutput) {
+            LaunchedEffect(Unit) { c.casting.search() }
             val readings by c.audioTap.readings.collectAsStateWithLifecycle()
             com.spotifry.music.ui.nowplaying.OutputSheet(
                 com.spotifry.music.ui.nowplaying.rememberOutput(), canPickOutput, com.spotifry.music.ui.nowplaying.formatSummary(readings),
@@ -920,8 +933,9 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                     showOutput = false
                     if (!showOutputPicker(context)) scope.launch { snackbar.showSnackbar("Can't open the output choice here") }
                 },
-                onPipeline = { showOutput = false; showAudioPath = true },
-            ) { showOutput = false }
+                onPipeline = { showOutput = false; showAudioPath = true }, onDismiss = { showOutput = false },
+                tv = tv, onSearch = c.casting::search, onConnect = { c.casting.connect(it) }, onLeave = { c.casting.leave() }, onVolume = c.casting::setVolume,
+            )
         }
     }
 }
