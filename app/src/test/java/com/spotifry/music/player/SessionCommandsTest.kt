@@ -35,4 +35,10 @@ class SessionCommandsTest {
             assertFalse(name, PlaybackService.sessionCommands(browse = true, own = false).contains(command))
         }
     }
+
+    @Test fun theCarMaySaveTheSongAndOtherAppsMayNot() {
+        val save = SessionCommand(PlaybackService.SAVE_SONG, Bundle.EMPTY)
+        assertTrue(PlaybackService.sessionCommands(browse = true, own = false).contains(save))
+        assertFalse(PlaybackService.sessionCommands(browse = false, own = false).contains(save))
+    }
 }

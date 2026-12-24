@@ -29,20 +29,26 @@ import android.os.Bundle
 import com.google.common.util.concurrent.ListenableFuture
 import com.spotifry.music.MainActivity
 import com.spotifry.music.MusicApp
+import com.spotifry.music.data.DownloadState
 import com.spotifry.music.data.db.toEntity
 import com.spotifry.music.data.source.OkHttpDownloader
+import com.spotifry.music.data.source.isLocal
 import com.spotifry.music.data.source.isRadio
 import com.spotifry.music.data.source.isRadioId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -390,6 +396,10 @@ class PlaybackService : MediaLibraryService() {
                             // a dip lasts under a second; if the app never sends the "open" (it was killed mid-show), the song opens by itself
                             muffleJob = scope.launch(Dispatchers.Main) { muffle.set(on); if (on) { kotlinx.coroutines.delay(3_000); muffle.set(false) } }
                         }
+                        // like Save on Now playing: a tap only starts a save, removing a song stays in the Saved list
+                        SAVE_SONG -> player.currentMediaItem?.toSong()?.takeUnless { it.isRadio }?.let { song ->
+                            scope.launch { if (c.db.songs().get(song.id)?.filePath == null) c.downloads.save(song) }
+                        }
                         else -> return super.onCustomCommand(s, controller, command, args)
                     }
                     return com.google.common.util.concurrent.Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -424,6 +434,24 @@ class PlaybackService : MediaLibraryService() {
             CarLibrary.PLAYLISTS to db.playlists().observePlaylists(),
         ).forEach { (parent, rows) ->
             scope.launch { rows.collect { session?.notifyChildrenChanged(parent, it.size, null) } }
+        }
+        // the car's extra buttons follow the song, shuffle, repeat and the save
+        val now = kotlinx.coroutines.flow.MutableStateFlow(Triple(player.currentMediaItem?.toSong(), player.shuffleModeEnabled, player.repeatMode))
+        player.addListener(object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED))
+                    now.value = Triple(p.currentMediaItem?.toSong(), p.shuffleModeEnabled, p.repeatMode)
+            }
+        })
+        val saved = db.songs().observeSaved().map { rows -> rows.mapTo(HashSet()) { it.id } }
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        val save = now.map { it.first }.distinctUntilChanged().flatMapLatest { song ->
+            if (song == null || song.isRadio || song.isLocal) flowOf(null)
+            else combine(saved, c.downloads.state(song.id)) { ids, state -> if (song.id in ids) DownloadState.Saved else if (state is DownloadState.Downloading) DownloadState.Waiting else state }
+        }
+        scope.launch {
+            combine(now, save) { (_, shuffle, repeat), state -> carButtons(shuffle, repeat, state) }.distinctUntilChanged()
+                .collect { session?.setMediaButtonPreferences(it) }
         }
         // the home screen widget follows the song, play/pause and the chosen colours
         var coverFor: String? = null
@@ -699,13 +727,17 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         /**
          * What a controller may ask: the usual playback commands, with [browse] the ones Android Auto needs to list the
-         * library (without them its request for the root is refused and it keeps reconnecting), and with [own] this app's.
+         * library (without them its request for the root is refused and it keeps reconnecting) and to save the playing song,
+         * and with [own] this app's.
          */
         fun sessionCommands(browse: Boolean, own: Boolean): SessionCommands =
             (if (browse) MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS else MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS).buildUpon()
+                .apply { if (browse || own) add(SessionCommand(SAVE_SONG, Bundle.EMPTY)) }
                 .apply { if (own) for (a in listOf(SMART_SHUFFLE, SET_UPCOMING, MUFFLE)) add(SessionCommand(a, Bundle.EMPTY)) }.build()
 
         private const val PREFETCH_AHEAD = 3
+        /** Saves the playing song, from the car's button. */
+        const val SAVE_SONG = "com.spotifry.music.SAVE_SONG"
         /** Sent by the Now playing button to turn on Smart shuffle. */
         const val SMART_SHUFFLE = "com.spotifry.music.SMART_SHUFFLE"
         /** Sets what plays after the current song while shuffle is on; [UPCOMING] holds the queue positions in order. */

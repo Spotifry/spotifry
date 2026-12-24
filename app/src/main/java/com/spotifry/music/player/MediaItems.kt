@@ -48,11 +48,17 @@ private fun Song.songItem(trim: Trim?, opus: Boolean): MediaItem = MediaItem.Bui
         MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
-            .setArtworkUri(localThumbPath?.takeIf { java.io.File(it).exists() }?.let { java.io.File(it).toUri() } ?: thumbnailUrl?.toUri())
+            .setArtworkUri(localThumbPath?.takeIf { java.io.File(it).exists() }?.let { java.io.File(it).toUri() } ?: thumbnailUrl?.let(::sharpArt)?.toUri())
             .setExtras(Bundle().apply { putLong(KEY_DURATION, durationSec); putString(KEY_REMOTE_ART, thumbnailUrl); putString(KEY_LOCAL_ART, localThumbPath); putBoolean(KEY_SUGGESTED, suggested) })
             .build()
     )
     .build()
+
+/**
+ * The cover's address for the car, which fetches it by itself: a search gives a 120 pixel one. Video pictures stay as they
+ * are, since not every video has the large one.
+ */
+private fun sharpArt(url: String) = if (url.startsWith("https://i.ytimg.com/")) url else com.spotifry.music.data.source.largeArt(url)
 
 /** The song named in the [toMediaItem] URI, for a first play: its row in the songs table is written about the same time as the load starts. */
 fun songFromUri(id: String, uri: Uri) = Song(id, uri.getQueryParameter("t").orEmpty(), uri.getQueryParameter("a").orEmpty(), uri.getQueryParameter("d")?.toLongOrNull() ?: 0, null)
