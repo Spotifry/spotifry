@@ -34,6 +34,11 @@ class LevelerTest {
 
     @Test fun offLeavesTheSongAlone() = assertEquals(-20.0, play(leveler().apply { enabled = false }, -20.0, 5), .3)
 
+    @Test fun offDoesNotTouchLoudPeaks() {
+        val l = leveler().apply { enabled = false }
+        for (x in listOf(.95f, -.99f, 1f)) assertEquals(x, l.process(x), 0f)
+    }
+
     @Test fun rememberedSongStartsAtTheRightLevel() {
         val l = Leveler().apply { configure(rate, 2); startSong(-8f) }
         assertEquals(-16.0, play(l, -8.0, 2), 1.0)

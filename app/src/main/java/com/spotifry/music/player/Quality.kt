@@ -1,6 +1,5 @@
 package com.spotifry.music.player
 
-import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 
@@ -22,16 +21,9 @@ fun qualityLabel(f: Format?, knownKbps: Int? = null): String? {
         else -> return null
     }
     if (mime == MimeTypes.AUDIO_FLAC || mime == MimeTypes.AUDIO_ALAC || mime == MimeTypes.AUDIO_RAW) {
-        val bits = when (f.pcmEncoding) {
-            C.ENCODING_PCM_8BIT -> 8
-            C.ENCODING_PCM_16BIT -> 16
-            C.ENCODING_PCM_24BIT -> 24
-            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32
-            else -> null
-        }
         // FLAC and ALAC get a plain name; "Hi-Res" only when the file really is above CD quality
-        if (mime != MimeTypes.AUDIO_RAW) return if ((bits ?: 16) > 16 || f.sampleRate > 48_000) "Hi-Res Lossless" else "Lossless"
-        val tail = listOfNotNull(bits?.let { "$it-bit" }, khz(f.sampleRate)).joinToString(" · ")
+        if (mime != MimeTypes.AUDIO_RAW) return if (isHiRes(f)) "Hi-Res Lossless" else "Lossless"
+        val tail = listOfNotNull(bitsOf(f.pcmEncoding)?.let { "$it-bit" }, khz(f.sampleRate)).joinToString(" · ")
         return if (tail.isEmpty()) name else "$name $tail"
     }
     val kbps = (f.averageBitrate.takeIf { it > 0 } ?: f.bitrate.takeIf { it > 0 })?.let { (it + 500) / 1000 } ?: knownKbps?.takeIf { it > 0 }

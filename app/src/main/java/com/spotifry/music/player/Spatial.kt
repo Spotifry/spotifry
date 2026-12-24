@@ -1,6 +1,5 @@
 package com.spotifry.music.player
 
-import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -49,7 +48,7 @@ class SpatialProcessor : BaseAudioProcessor() {
     fun set(mono: Boolean, crossfeed: SpatialSetting?) { this.mono = mono; this.crossfeed = crossfeed }
 
     override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if (f.encoding == C.ENCODING_PCM_16BIT) f else AudioProcessor.AudioFormat.NOT_SET
+        if (takes(f)) f else AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(input: ByteBuffer) {
         if (!input.hasRemaining()) return
@@ -57,10 +56,11 @@ class SpatialProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(input.remaining())
         input.order(out.order())
         if ((s.mono || s.crossfeed != null) && inputAudioFormat.channelCount == 2) {
-            while (input.remaining() >= 4) {
-                s.process(input.getShort() / 32768f, input.getShort() / 32768f)
-                out.putShort(Math.round(s.outL * 32768f).coerceIn(-32768, 32767).toShort())
-                out.putShort(Math.round(s.outR * 32768f).coerceIn(-32768, 32767).toShort())
+            val float = inputAudioFormat.float
+            while (input.hasRemaining()) {
+                s.process(input.sample(float), input.sample(float))
+                out.putSample(s.outL, float)
+                out.putSample(s.outR, float)
             }
         }
         out.put(input)
@@ -79,7 +79,7 @@ class FineTuneProcessor : BaseAudioProcessor() {
     fun set(s: FineTuneSetting) { setting = s }
 
     override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if (f.encoding == C.ENCODING_PCM_16BIT) f else AudioProcessor.AudioFormat.NOT_SET
+        if (takes(f)) f else AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(input: ByteBuffer) {
         if (!input.hasRemaining()) return
@@ -87,10 +87,11 @@ class FineTuneProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(input.remaining())
         input.order(out.order())
         if (!setting.neutral && inputAudioFormat.channelCount == 2) {
-            while (input.remaining() >= 4) {
-                t.process(input.getShort() / 32768f, input.getShort() / 32768f)
-                out.putShort(Math.round(t.outL * 32768f).coerceIn(-32768, 32767).toShort())
-                out.putShort(Math.round(t.outR * 32768f).coerceIn(-32768, 32767).toShort())
+            val float = inputAudioFormat.float
+            while (input.hasRemaining()) {
+                t.process(input.sample(float), input.sample(float))
+                out.putSample(t.outL, float)
+                out.putSample(t.outR, float)
             }
         }
         out.put(input)

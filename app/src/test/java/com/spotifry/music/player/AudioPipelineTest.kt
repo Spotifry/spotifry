@@ -108,6 +108,8 @@ class AudioPipelineTest {
         assertEquals("Bit-perfect: No, the equalizer is on", pipelineVerdict(input(eqOn = true, leveling = true)))
         assertEquals("Bit-perfect: No, sound tuning is on", pipelineVerdict(input().copy(tuning = true)))
         assertEquals("Bit-perfect: No, the phone changes the sample rate", pipelineVerdict(input(r = opus.copy(outRate = 96_000), mixer = 48_000)))
+        val cut = opus.copy(decodedEncoding = C.ENCODING_PCM_24BIT, outEncoding = C.ENCODING_PCM_16BIT)
+        assertEquals("Bit-perfect: No, the song is cut to 16-bit", pipelineVerdict(input(r = cut)))
         val bt = OutputInfo(OutputKind.Bluetooth, "Earbuds", null, null)
         assertEquals("Bit-perfect: No, Bluetooth sends compressed sound", pipelineVerdict(input(o = bt, eqOn = true)))
     }

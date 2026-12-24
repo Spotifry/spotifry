@@ -1,7 +1,6 @@
 package com.spotifry.music.player
 
 import android.content.SharedPreferences
-import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -52,8 +51,8 @@ class Leveler {
     fun process(x: Float): Float {
         blockEnergy += x * x
         if (++blockCount == blockFrames * channels) endBlock()
-        val g = if (enabled) 10f.pow(gainDb / 20f) else 1f
-        return soften(x * g)
+        // off means untouched: only measured, for the next time it's on
+        return if (enabled) soften(x * 10f.pow(gainDb / 20f)) else x
     }
 
     private fun endBlock() {
@@ -113,7 +112,7 @@ class LoudnessProcessor(private val tap: SpectrumTap? = null) : BaseAudioProcess
     fun startSong(knownDb: Float?) { pending = knownDb; pendingSet = true }
 
     override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (f.encoding != C.ENCODING_PCM_16BIT && f.encoding != C.ENCODING_PCM_FLOAT) throw AudioProcessor.UnhandledAudioFormatException(f)
+        if (!takes(f)) throw AudioProcessor.UnhandledAudioFormatException(f)
         leveler.configure(f.sampleRate, f.channelCount)
         spectrum.configure(f.sampleRate)
         channel = 0; mix = 0f
@@ -126,18 +125,11 @@ class LoudnessProcessor(private val tap: SpectrumTap? = null) : BaseAudioProcess
         val out = replaceOutputBuffer(input.remaining()).order(ByteOrder.nativeOrder())
         input.order(ByteOrder.nativeOrder())
         val listening = tap?.listening == true
-        if (inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) {
-            while (input.remaining() >= 4) {
-                val x = input.getFloat()
-                if (listening) see(x)
-                out.putFloat(leveler.process(x))
-            }
-        } else {
-            while (input.remaining() >= 2) {
-                val x = input.getShort() / 32768f
-                if (listening) see(x)
-                out.putShort((leveler.process(x) * 32767f).toInt().coerceIn(-32768, 32767).toShort())
-            }
+        val float = inputAudioFormat.float
+        while (input.hasRemaining()) {
+            val x = input.sample(float)
+            if (listening) see(x)
+            out.putSample(leveler.process(x), float)
         }
         out.flip()
         lastMeasuredDb = leveler.measuredDb()

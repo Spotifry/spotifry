@@ -50,7 +50,7 @@ fun pipelineGroups(i: PipelineInput): List<PipelineGroup> {
     val spotifry = PipelineGroup("Spotifry", on, buildList {
         i.soundSet?.let { add(PipelineRow(PipelineIcon.Headphones, "Sound set", if (it == com.spotifry.music.data.Settings.SPEAKER) "Phone speaker" else "Headphones",
             note = "Headphones and the phone speaker each keep their own equalizer and tuning. The app switches by itself when headphones come or go.")) }
-        add(PipelineRow(PipelineIcon.Format, "Processing format", r.outEncoding?.let(::encodingText) ?: DASH, note = "Spotifry works on the sound in 32-bit float when it can, so the equalizer and volume have room and never clip inside."))
+        add(PipelineRow(PipelineIcon.Format, "Processing format", r.outEncoding?.let(::encodingText) ?: DASH, note = "Hi-Res songs are worked on in 32-bit float, so nothing of them is lost. Other songs stay in 16-bit, and so do Hi-Res songs with Skip silence on."))
         add(PipelineRow(PipelineIcon.Equalizer, "Equalizer", if (!i.eqOn) "Off" else i.eqName?.removePrefix(AUTOEQ_PREFIX) ?: "Your own mix", hot = i.eqOn))
         add(PipelineRow(PipelineIcon.Volume, "Same volume for every song", if (!i.leveling) "Off" else "On" + (i.gainDb?.let { " · " + signedDb(it) } ?: ""), hot = i.leveling,
             note = "Quiet songs are raised and loud ones lowered so you never reach for the volume."))
@@ -96,6 +96,7 @@ fun pipelineVerdict(i: PipelineInput): String {
         i.skipSilence -> "skip silence is on"
         i.spatial -> "spatial sound is on"
         i.tuning -> "sound tuning is on"
+        (i.readings.decodedEncoding?.let(::bitsOf) ?: 0) > (i.readings.outEncoding?.let(::bitsOf) ?: 32) -> "the song is cut to 16-bit"
         i.readings.outRate != null && i.mixerRateHz != null && i.readings.outRate != i.mixerRateHz -> "the phone changes the sample rate"
         else -> null
     }

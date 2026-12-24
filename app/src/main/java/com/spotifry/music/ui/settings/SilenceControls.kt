@@ -18,7 +18,7 @@ fun SilenceControls(settings: Settings) {
         Slider(db.toFloat(), { settings.setSilence(it.toInt(), cut, false) }, Modifier.fillMaxWidth(), valueRange = SilenceRules.MIN_DB.toFloat()..SilenceRules.MAX_DB.toFloat(),
             onValueChangeFinished = { settings.setSilence(db, cut) })
     }
-    Item("How much of the silence is cut", "$cut% · a new value is heard from the next song", below = true) {
+    Item("How much of the silence is cut", "$cut%", below = true) {
         Slider(cut.toFloat(), { settings.setSilence(db, it.toInt(), false) }, Modifier.fillMaxWidth(), valueRange = SilenceRules.MIN_CUT_PERCENT.toFloat()..100f,
             onValueChangeFinished = { settings.setSilence(db, cut) })
     }

@@ -14,9 +14,6 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import android.content.Context
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -37,7 +34,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,6 +47,13 @@ import kotlin.math.pow
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /** The Skip silence sliders, once they have rested: each new value restarts the sound steps, which could click all through a drag. */
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private val silence by lazy {
+        val s = (application as MusicApp).container.settings
+        kotlinx.coroutines.flow.combine(s.silenceDb, s.silenceCut) { db, cut -> db to cut }.debounce(300)
+            .stateIn(scope, SharingStarted.Eagerly, s.silenceDb.value to s.silenceCut.value)
+    }
     private var appendedFor: String? = null
     private var levelFor: String? = null
     private val failures = FailureTracker()
@@ -96,11 +103,7 @@ class PlaybackService : MediaSessionService() {
         val tune = FineTuneProcessor()
         val sweep = SweepProcessor().also { mainSweep = it }
         val levels = LoudnessMemory(getSharedPreferences("loudness", MODE_PRIVATE))
-        val renderers = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams).setAudioProcessorChain(SilenceChain(soundChain(equalizer, loudness, spatial, sweep, tune)) { c.settings.silenceDb.value to c.settings.silenceCut.value }).build()
-        }
+        val renderers = soundRenderers(this, equalizer, loudness, spatial, sweep, tune) { silence.value }
         val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(sources)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -406,11 +409,7 @@ class PlaybackService : MediaSessionService() {
                 val tune = FineTuneProcessor().apply { set(if (c.settings.compare.value) com.spotifry.music.player.FineTuneSetting() else c.settings.tune.value) }
                 tailEqualizer = eq; tailLoudness = level; tailSpatial = spatial; tailTune = tune
                 val sweep = SweepProcessor().also { tailSweep = it }
-                val renderers = object : DefaultRenderersFactory(this@PlaybackService) {
-                    override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                        DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput)
-                            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams).setAudioProcessorChain(SilenceChain(soundChain(eq, level, spatial, sweep, tune)) { c.settings.silenceDb.value to c.settings.silenceCut.value }).build()
-                }
+                val renderers = soundRenderers(this@PlaybackService, eq, level, spatial, sweep, tune) { silence.value }
                 ExoPlayer.Builder(this, renderers)
                     .setMediaSourceFactory(sources)
                     // no audio focus and no session: to the system and the user there's one player

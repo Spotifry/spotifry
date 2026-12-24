@@ -1,6 +1,5 @@
 package com.spotifry.music.player
 
-import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -60,7 +59,7 @@ class SweepProcessor : BaseAudioProcessor() {
     fun set(mode: Int, hz: Float) { this.mode = mode; this.hz = hz }
 
     override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if (f.encoding == C.ENCODING_PCM_16BIT) f else AudioProcessor.AudioFormat.NOT_SET
+        if (takes(f)) f else AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(input: ByteBuffer) {
         if (!input.hasRemaining()) return
@@ -70,8 +69,9 @@ class SweepProcessor : BaseAudioProcessor() {
         if (sweep.active) {
             var ch = 0
             val channels = inputAudioFormat.channelCount
-            while (input.remaining() >= 2) {
-                out.putShort(Math.round(Leveler.soften(sweep.process(input.getShort() / 32768f, ch)) * 32768f).coerceIn(-32768, 32767).toShort())
+            val float = inputAudioFormat.float
+            while (input.hasRemaining()) {
+                out.putSample(Leveler.soften(sweep.process(input.sample(float), ch)), float)
                 if (++ch == channels) ch = 0
             }
         } else out.put(input)

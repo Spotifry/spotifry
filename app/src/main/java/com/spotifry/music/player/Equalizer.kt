@@ -1,6 +1,5 @@
 package com.spotifry.music.player
 
-import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -115,7 +114,7 @@ class EqualizerProcessor : BaseAudioProcessor() {
     fun set(levelsMb: List<Int>?, shape: EqShape = EqShape.DEFAULT) = eq.set(levelsMb, shape)
 
     override fun onConfigure(f: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if (f.encoding == C.ENCODING_PCM_16BIT) f else AudioProcessor.AudioFormat.NOT_SET
+        if (takes(f)) f else AudioProcessor.AudioFormat.NOT_SET
 
     override fun queueInput(input: ByteBuffer) {
         // with nothing in it yet, the output buffer is this same empty buffer, and a buffer can't be copied onto itself
@@ -124,9 +123,10 @@ class EqualizerProcessor : BaseAudioProcessor() {
         val out = replaceOutputBuffer(input.remaining())
         input.order(out.order())
         if (eq.active) {
-            while (input.remaining() >= 2) {
+            val float = inputAudioFormat.float
+            while (input.hasRemaining()) {
                 // the first instant of a sound can overshoot even after the turn-down; bent gently, not cut flat
-                out.putShort(Math.round(Leveler.soften(eq.process(input.getShort() / 32768f)) * 32768f).coerceIn(-32768, 32767).toShort())
+                out.putSample(Leveler.soften(eq.process(input.sample(float))), float)
             }
         } else out.put(input)
         out.flip()
