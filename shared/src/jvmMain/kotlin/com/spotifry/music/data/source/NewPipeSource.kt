@@ -74,11 +74,14 @@ class NewPipeSource : MusicSource {
         runCatching { resolveId(copy, low) }.getOrElse { throw e }
     }
 
-    private suspend fun resolveId(song: Song, low: Boolean): ResolvedStream = withContext(Dispatchers.IO) {
+    override suspend fun resolveAac(song: Song): ResolvedStream? = if (song.isLocal) null else resolveId(song, low = false, aac = true)
+
+    private suspend fun resolveId(song: Song, low: Boolean, aac: Boolean = false): ResolvedStream = withContext(Dispatchers.IO) {
         val info = try { StreamInfo.getInfo(YouTube, song.url) } catch (e: org.schabi.newpipe.extractor.exceptions.ContentNotAvailableException) {
             throw NoAudioException("${song.id}: ${e.message}")
         }
-        val known = info.audioStreams.filter { it.averageBitrate > 0 }.ifEmpty { info.audioStreams }
+        val all = if (aac) info.audioStreams.filter { it.format?.mimeType == "audio/mp4" } else info.audioStreams
+        val known = all.filter { it.averageBitrate > 0 }.ifEmpty { all }
         val a = (if (low) known.minByOrNull { it.averageBitrate } else known.maxByOrNull { it.averageBitrate }) ?: throw NoAudioException("no audio stream for ${song.id}")
         val url = a.content
         ResolvedStream(url, a.format?.mimeType ?: "audio/mp4", a.averageBitrate, expiryOf(url))

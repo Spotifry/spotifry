@@ -37,6 +37,8 @@ interface MusicSource {
     suspend fun resolve(song: Song, low: Boolean = false): ResolvedStream
     /** [patient]: nobody waits for this yet (looked up ahead), so the best answer is worth waiting for. [prefer]: the origin of bytes already kept for the song. */
     suspend fun resolve(song: Song, low: Boolean, patient: Boolean, prefer: String?): ResolvedStream = resolve(song, low)
+    /** The song as an AAC file, which nearly every TV and speaker plays (few play Opus). Null when there is none. */
+    suspend fun resolveAac(song: Song): ResolvedStream? = null
     /** True when a better answer than the fastest may be worth waiting for, so a lookup ahead of time and a tap are not the same lookup. */
     val waitsForBest: Boolean get() = false
     suspend fun related(song: Song): List<Song>

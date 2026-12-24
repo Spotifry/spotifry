@@ -23,6 +23,8 @@ class SleepTimer(private val now: () -> Long = SystemClock::elapsedRealtime) {
     val state: StateFlow<SleepState> = _state.asStateFlow()
     private var player: ExoPlayer? = null
     private var job: Job? = null
+    /** What is heard instead of [player] while a TV plays: the time left and the pause are its. A fade can't reach it. */
+    var elsewhere: Player? = null
     /** The sleep fade alone, so a second voice can follow it too. */
     var sleepGain = 1f
         private set
@@ -62,9 +64,9 @@ class SleepTimer(private val now: () -> Long = SystemClock::elapsedRealtime) {
             while (true) {
                 val left = when (s) {
                     is SleepState.Minutes -> s.endsAt - now()
-                    else -> if (p.duration > 0) p.duration - p.currentPosition else Long.MAX_VALUE
+                    else -> (elsewhere ?: p).let { if (it.duration > 0) it.duration - it.currentPosition else Long.MAX_VALUE }
                 }
-                if (s is SleepState.Minutes && left <= 0) { p.pause(); off(); return@launch }
+                if (s is SleepState.Minutes && left <= 0) { (elsewhere ?: p).pause(); off(); return@launch }
                 sleepGain = fadeVolume(left)
                 p.volume = sleepGain * songGain
                 delay(250)
