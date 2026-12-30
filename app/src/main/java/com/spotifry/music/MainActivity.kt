@@ -391,7 +391,8 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val canPickOutput = remember { hasOutputPicker(context) }
     // an album or playlist page in select mode: its own buttons take the mini player's and tabs' place
     var selecting by remember { mutableStateOf(false) }
-    LaunchedEffect(mini, selecting, showPlayer) { if (!mini || selecting || showPlayer) quick.close() }
+    val quickRow = player.current?.let { com.spotifry.music.ui.components.quickButtons(it, fold.folded, save) }.orEmpty()
+    LaunchedEffect(mini, selecting, showPlayer, quickRow.isEmpty()) { if (!mini || selecting || showPlayer || quickRow.isEmpty()) quick.close() }
     LaunchedEffect(quick.open) { fold.held = quick.open }
     val onQuick: (com.spotifry.music.ui.components.Quick) -> Unit = { q ->
         when (q) {
@@ -735,7 +736,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                     val bar = @Composable {
                         CompositionLocalProvider(com.spotifry.music.ui.theme.LocalBarHaze provides haze.takeUnless { com.spotifry.music.ui.theme.LocalPerformance.current }) {
                             FadeBar(barTabs, route, goTo, mini, Modifier.align(Alignment.BottomCenter), folded = fold.folded, dimmed = quick.open, onDimTap = quick::close) { f, w ->
-                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, Modifier.quickHold(quick, onQuick), fold = f, width = w, onTv = tv.on?.name, lostTv = tv.lost?.device?.name)
+                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, if (quickRow.isEmpty()) Modifier else Modifier.quickHold(quick, onQuick), fold = f, width = w, onTv = tv.on?.name, lostTv = tv.lost?.device?.name)
                             }
                         }
                     }
@@ -746,12 +747,10 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                             Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { quick.close() } })
                         }
                         bar()
-                        player.current?.let { song ->
-                            com.spotifry.music.ui.components.QuickTray(
-                                quick, com.spotifry.music.ui.components.quickButtons(song, fold.folded, save), player.isPlaying, fold.folded, onQuick,
-                                Modifier.align(Alignment.BottomCenter).padding(start = FadeBarSpec.SIDE, end = FadeBarSpec.SIDE, bottom = FadeBarSpec.quickTray(fold.folded, navInset)),
-                            )
-                        }
+                        if (quickRow.isNotEmpty()) com.spotifry.music.ui.components.QuickTray(
+                            quick, quickRow, player.isPlaying, fold.folded, onQuick,
+                            Modifier.align(Alignment.BottomCenter).padding(start = FadeBarSpec.SIDE, end = FadeBarSpec.SIDE, bottom = FadeBarSpec.quickTray(fold.folded, navInset)),
+                        )
                     }
                     if (recapCard) com.spotifry.music.ui.spotifried.RecapCard(recapName, today.year, haze, {
                         nav.navigate(Routes.SPOTIFRIED) { launchSingleTop = true }

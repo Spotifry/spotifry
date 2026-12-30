@@ -70,8 +70,7 @@ class QuickTrayTest {
         assertEquals(listOf(Quick.Previous, Quick.Save, Quick.Playlist, Quick.Sleep), quickButtons(song, false, SaveUi.Failed))
         assertEquals(listOf(Quick.Saved, Quick.Playlist, Quick.Previous, Quick.PlayPause, Quick.Next), quickButtons(song, true, SaveUi.Saved))
         val station = song.copy(id = "radio:1")
-        assertEquals(listOf(Quick.Sleep), quickButtons(station, false, SaveUi.Unsaved))
-        assertEquals(listOf(Quick.PlayPause), quickButtons(station, true, SaveUi.Unsaved))
+        for (folded in listOf(false, true)) assertEquals(emptyList<Quick>(), quickButtons(station, folded, SaveUi.Unsaved))
     }
 
     @Test fun holdThenSlideRunsOnce_andDoesNotOpenThePlayer() {
