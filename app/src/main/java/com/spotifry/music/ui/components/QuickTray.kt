@@ -74,13 +74,13 @@ enum class Quick(val stays: Boolean = false) {
     Playlist, Sleep,
 }
 
-/** Left to right. The full bar has its own pause and next; the circle's sit at the right, nearest the thumb. */
+/** Left to right. The full bar has its own pause and next; the circle's sit at the right, nearest the thumb. Live radio has none: too few of them work on a station. */
 fun quickButtons(song: Song, folded: Boolean, save: SaveUi): List<Quick> {
     val keep = if (save is SaveUi.Saved || save is SaveUi.Saving) Quick.Saved else Quick.Save
     val all = if (folded) listOf(keep, Quick.Playlist, Quick.Previous, Quick.PlayPause, Quick.Next)
     else listOf(Quick.Previous, keep, Quick.Playlist, Quick.Sleep)
     return when {
-        song.isRadio -> all.filter { it == Quick.PlayPause || it == Quick.Sleep }
+        song.isRadio -> emptyList()
         song.isLocal -> all - keep
         else -> all
     }
