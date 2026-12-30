@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,9 @@ object FadeBarSpec {
     /** Solid part plus the fade: the end padding of every list, so its last row rests clear of the fade. 198 dp playing and 126 dp not, on a 16 dp gesture area. */
     fun reserve(playing: Boolean, navInset: Dp): Dp = solid(playing, navInset) + FADE
 
+    /** Where the held mini player's buttons start: a gap above it, on the bar or as the circle in the tab row. */
+    fun quickTray(folded: Boolean, navInset: Dp): Dp = solid(!folded, navInset) + MINI_GAP
+
     /**
      * The page colour's opacity at a height above the screen's bottom: solid over the gesture area, then thinning behind the
      * glass capsules (they blur the page themselves, so it only has to quiet the gaps around them), clear at [reserve].
@@ -136,10 +140,12 @@ fun foldStep(folded: Boolean, run: Float, consumed: Float, available: Float, ste
 /** Hears every list's scrolling from the scaffold, so no screen has to pass it on: scrolling down folds the mini player away, up brings it back. */
 class BarFold(private val step: Float) {
     var folded by mutableStateOf(false)
+    /** The held mini player's buttons are open: a list still gliding must not fold it under the finger. */
+    var held = false
     private var run = 0f
     val connection = object : NestedScrollConnection {
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (consumed.y == 0f && available.y == 0f) return Offset.Zero
+            if (held || (consumed.y == 0f && available.y == 0f)) return Offset.Zero
             val next = foldStep(folded, run, consumed.y, available.y, step)
             folded = next.folded; run = next.run
             return Offset.Zero
@@ -192,7 +198,9 @@ private suspend fun PillState.moveTo(l: Float, r: Float, width: Int, still: Bool
 @Composable
 fun FadeBar(
     tabs: List<BarTab>, route: String?, onTab: (String) -> Unit, playing: Boolean, modifier: Modifier = Modifier,
-    pill: PillState = rememberPillState(), folded: Boolean = false, mini: @Composable (fold: Float, width: Dp) -> Unit = { _, _ -> },
+    pill: PillState = rememberPillState(), folded: Boolean = false,
+    /** Dims the page and the tabs, not the mini player, while its quick buttons are open; a touch on the dimmed part is [onDimTap]. */
+    dimmed: Boolean = false, onDimTap: () -> Unit = {}, mini: @Composable (fold: Float, width: Dp) -> Unit = { _, _ -> },
 ) {
     val page = MaterialTheme.colorScheme.background
     val glass = com.spotifry.music.ui.theme.LocalBarHaze.current != null
@@ -248,6 +256,15 @@ fun FadeBar(
                 tabs.forEachIndexed { i, t -> Tab(t, i == selected, still) { onTab(t.route) } }
             }
             Box(Modifier.height(navInset + FadeBarSpec.LIFT))
+        }
+        val dim by animateFloatAsState(if (dimmed) 1f else 0f, if (still) snap() else tween(180), label = "dim")
+        if (dimmed || dim > 0f) {
+            val shade = if (com.spotifry.music.ui.theme.isDark()) Color.Black.copy(alpha = .5f) else Color(0xFF15181C).copy(alpha = .28f)
+            // drawn far past this bar's own edges, so one layer covers the page above as well
+            Box(
+                Modifier.matchParentSize().drawBehind { drawRect(shade, Offset(-10_000f, -10_000f), Size(size.width + 20_000f, size.height + 20_000f), alpha = dim) }
+                    .then(if (dimmed) Modifier.pointerInput(onDimTap) { detectTapGestures { onDimTap() } } else Modifier),
+            )
         }
         if (playing) {
             // from its place above the tabs to the end of the tab row, centred on it

@@ -10,6 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -101,6 +103,7 @@ import com.spotifry.music.player.clipText
 import com.spotifry.music.ui.components.LocalImageClient
 import com.spotifry.music.ui.goToTab
 import com.spotifry.music.ui.components.MiniPlayer
+import com.spotifry.music.ui.components.quickHold
 import com.spotifry.music.ui.home.HomeScreen
 import com.spotifry.music.ui.home.HomeViewModel
 import com.spotifry.music.ui.home.SearchScreen
@@ -379,7 +382,8 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val inset = FadeBarSpec.reserve(mini, navInset)
     // every list's scrolling reaches the bar through the scaffold; a new page starts with the whole player showing
     val fold = com.spotifry.music.ui.rememberBarFold()
-    LaunchedEffect(route) { fold.open() }
+    val quick = remember { com.spotifry.music.ui.components.QuickHold() }
+    LaunchedEffect(route) { quick.close(); fold.open() }
 
     val suggestionMenu: (Int) -> Unit = { i -> player.queue.getOrNull(i)?.let { menu = MenuTarget(it, queueIndex = i) } }
     val openMenu: (Song) -> Unit = { menu = MenuTarget(it) }
@@ -387,6 +391,19 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val canPickOutput = remember { hasOutputPicker(context) }
     // an album or playlist page in select mode: its own buttons take the mini player's and tabs' place
     var selecting by remember { mutableStateOf(false) }
+    LaunchedEffect(mini, selecting, showPlayer) { if (!mini || selecting || showPlayer) quick.close() }
+    LaunchedEffect(quick.open) { fold.held = quick.open }
+    val onQuick: (com.spotifry.music.ui.components.Quick) -> Unit = { q ->
+        when (q) {
+            com.spotifry.music.ui.components.Quick.Previous -> c.player.previous()
+            com.spotifry.music.ui.components.Quick.PlayPause -> c.player.toggle()
+            com.spotifry.music.ui.components.Quick.Next -> c.player.next()
+            com.spotifry.music.ui.components.Quick.Save -> npVm.onSave()
+            com.spotifry.music.ui.components.Quick.Saved -> {}
+            com.spotifry.music.ui.components.Quick.Playlist -> addTo = player.current
+            com.spotifry.music.ui.components.Quick.Sleep -> showSleep = true
+        }
+    }
     // a bulk save waiting on the Lossless question: the songs, whether they're exported too, and what to do once it starts
     var bulkAsk by remember { mutableStateOf<Triple<List<Song>, Boolean, () -> Unit>?>(null) }
     LaunchedEffect(Unit) {
@@ -525,7 +542,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
             // under the first-launch screens the app is not drawn, so touches and screen readers can't reach it
             if (!covered) Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
-                snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = FadeBarSpec.solid(mini, navInset))) },
+                snackbarHost = { SnackbarHost(snackbar, Modifier.padding(bottom = if (quick.open) FadeBarSpec.quickTray(fold.folded, navInset) + com.spotifry.music.ui.components.QUICK_TRAY_HEIGHT else FadeBarSpec.solid(mini, navInset))) },
                 contentWindowInsets = ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top),
             ) { pad ->
                 if (route != Routes.SPOTIFRIED && route != Routes.LISTEN && !artistPage) TopGlow()
@@ -717,13 +734,25 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                     }
                     val bar = @Composable {
                         CompositionLocalProvider(com.spotifry.music.ui.theme.LocalBarHaze provides haze.takeUnless { com.spotifry.music.ui.theme.LocalPerformance.current }) {
-                            FadeBar(barTabs, route, goTo, mini, Modifier.align(Alignment.BottomCenter), folded = fold.folded) { f, w ->
-                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, fold = f, width = w, onTv = tv.on?.name, lostTv = tv.lost?.device?.name)
+                            FadeBar(barTabs, route, goTo, mini, Modifier.align(Alignment.BottomCenter), folded = fold.folded, dimmed = quick.open, onDimTap = quick::close) { f, w ->
+                                MiniPlayer(player, position, c.player::toggle, c.player::next, { showPlayer = true }, Modifier.quickHold(quick, onQuick), fold = f, width = w, onTv = tv.on?.name, lostTv = tv.lost?.device?.name)
                             }
                         }
                     }
                     // the story fills the screen on its own, with a close button of its own
-                    if (route != Routes.SPOTIFRIED && !selecting) bar()
+                    if (route != Routes.SPOTIFRIED && !selecting) {
+                        if (quick.open) {
+                            BackHandler { quick.close() }
+                            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { quick.close() } })
+                        }
+                        bar()
+                        player.current?.let { song ->
+                            com.spotifry.music.ui.components.QuickTray(
+                                quick, com.spotifry.music.ui.components.quickButtons(song, fold.folded, save), player.isPlaying, fold.folded, onQuick,
+                                Modifier.align(Alignment.BottomCenter).padding(start = FadeBarSpec.SIDE, end = FadeBarSpec.SIDE, bottom = FadeBarSpec.quickTray(fold.folded, navInset)),
+                            )
+                        }
+                    }
                     if (recapCard) com.spotifry.music.ui.spotifried.RecapCard(recapName, today.year, haze, {
                         nav.navigate(Routes.SPOTIFRIED) { launchSingleTop = true }
                         recapCard = false
