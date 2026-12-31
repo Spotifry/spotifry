@@ -482,13 +482,31 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     var badgeShowing by remember { mutableStateOf<List<com.spotifry.music.data.BadgeId>?>(null) }
     val badgeOn = androidx.compose.runtime.rememberUpdatedState(badgeShowing != null)
     val blocked = androidx.compose.runtime.rememberUpdatedState(covered || incoming != null || route != Routes.LISTEN)
+    // New Year: the popup goes first, once after the update; when it closes, or if it isn't due, Home's fireworks go off
+    var newYearDue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(com.spotifry.music.ui.newyear.newYearPopupDue(today, com.spotifry.music.ui.newyear.NewYearSeen.popup(context), com.spotifry.music.data.neverUpdated(context))) }
+    var newYearOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var homeFireworks by remember { mutableStateOf(false) }
+    val playerOver = androidx.compose.runtime.rememberUpdatedState(showPlayer)
+    LaunchedEffect(newYearDue) {
+        val busy = { com.spotifry.music.ui.SplashTargets.active || blocked.value || playerOver.value }
+        if (newYearDue) {
+            if (newYearOpen) return@LaunchedEffect
+            do { while (busy()) kotlinx.coroutines.delay(100); kotlinx.coroutines.delay(400) } while (busy())
+            newYearOpen = true
+            com.spotifry.music.ui.newyear.NewYearSeen.markPopup(context)
+        } else if (com.spotifry.music.ui.newyear.isNewYear(today) && !com.spotifry.music.ui.newyear.NewYearSeen.home && !c.settings.performance.value && !com.spotifry.music.ui.components.animationsOff(context)) {
+            while (busy()) kotlinx.coroutines.delay(100)
+            com.spotifry.music.ui.newyear.NewYearSeen.home = true
+            homeFireworks = true
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             // the date and "shown already" first, so the log is read only when it matters
             if (!com.spotifry.music.data.spotifried.recapCardDue(today, c.settings.recapShownYear.value, hasStory = true)) return@LaunchedEffect
             while (com.spotifry.music.ui.SplashTargets.active) kotlinx.coroutines.delay(100)
             kotlinx.coroutines.delay(500)
-            com.spotifry.music.ui.profile.openRecapWhenFree({ badgeOn.value }, { blocked.value }, {
+            com.spotifry.music.ui.profile.openRecapWhenFree({ badgeOn.value || newYearDue }, { blocked.value }, {
                 val story = com.spotifry.music.ui.spotifried.storyReady(c.db.listens().observeAll(), c.db.songYears().observeAll(), today.year, today)
                 com.spotifry.music.data.spotifried.recapCardDue(today, c.settings.recapShownYear.value, story)
             }) {
@@ -517,7 +535,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
     val resumed by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val badgeGate = androidx.compose.runtime.rememberUpdatedState(
         resumed.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-            com.spotifry.music.ui.profile.badgeShowMayStart(false, covered, incoming != null, recapCard || recapPending, route),
+            com.spotifry.music.ui.profile.badgeShowMayStart(false, covered, incoming != null, recapCard || recapPending || newYearDue, route),
     )
     var badgeCount by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -562,7 +580,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                             val homePlaylistsRead by plVm.playlistsRead.collectAsStateWithLifecycle()
                             val homeListensRead by listeningRow.anyRead.collectAsStateWithLifecycle()
                             val homeProfile by profileVm.state.collectAsStateWithLifecycle()
-                            HomeScreen(home, openMenu, inset, photo = com.spotifry.music.ui.profile.rememberProfilePicture(profilePictures, homeProfile.photo), onOpenProfile = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } }, recapYear = recapYear, onRecap = { nav.navigate(Routes.SPOTIFRIED) { launchSingleTop = true } }, onForYouMore = { menu = MenuTarget(it, forYou = true) }, player = player, onToggle = c.player::toggle, onPause = c.player::pause, onOpenPlayer = { showPlayer = true }, playlists = homePlaylists, libraryRead = homePlaylistsRead && homeListensRead, covers = plCovers, onOpenPlaylist = { nav.navigate(Routes.playlist(it)) }, onPlayPlaylist = plVm::playAll, onSearch = { home.onQueryChanged(""); goTo(Routes.SEARCH) }, onImport = {
+                            HomeScreen(home, openMenu, inset, fireworks = homeFireworks, onFireworksEnd = { homeFireworks = false }, photo = com.spotifry.music.ui.profile.rememberProfilePicture(profilePictures, homeProfile.photo), onOpenProfile = { nav.navigate(Routes.PROFILE) { launchSingleTop = true } }, recapYear = recapYear, onRecap = { nav.navigate(Routes.SPOTIFRIED) { launchSingleTop = true } }, onForYouMore = { menu = MenuTarget(it, forYou = true) }, player = player, onToggle = c.player::toggle, onPause = c.player::pause, onOpenPlayer = { showPlayer = true }, playlists = homePlaylists, libraryRead = homePlaylistsRead && homeListensRead, covers = plCovers, onOpenPlaylist = { nav.navigate(Routes.playlist(it)) }, onPlayPlaylist = plVm::playAll, onSearch = { home.onQueryChanged(""); goTo(Routes.SEARCH) }, onImport = {
                                 // not restored: a playlist left open on that tab would hide the sheet, which lives on the tab's first page
                                 importVm.open()
                                 nav.navigate(Routes.PLAYLISTS) { popUpTo(Routes.LISTEN) { saveState = true }; launchSingleTop = true }
@@ -819,6 +837,7 @@ fun AppShell(c: AppContainer, sharedText: String? = null, splash: com.spotifry.m
                 val vm: com.spotifry.music.ui.firstlaunch.FirstLaunchViewModel = viewModel(key = "pick-artists-$pickArtists", factory = viewModelFactory { initializer { com.spotifry.music.ui.firstlaunch.FirstLaunchViewModel(c.source, c.settings, reopen = true, saved = createSavedStateHandle()) } })
                 com.spotifry.music.ui.firstlaunch.FirstLaunchScreen(vm, importVm, plCovers, onClose = { pickingOpen = false })
             }
+            if (newYearOpen) com.spotifry.music.ui.newyear.NewYearDialog { newYearOpen = false; newYearDue = false }
             // over everything, the player and sheets included
             badgeShowing?.let { b -> androidx.compose.runtime.key(b) { com.spotifry.music.ui.profile.BadgeShow(b, { badgeShowing = null }, count = badgeCount,
                 onMuffle = { on -> if (!on || c.player.state.value.isPlaying) c.player.muffle(on) }) } }

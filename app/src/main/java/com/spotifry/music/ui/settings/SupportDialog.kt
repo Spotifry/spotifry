@@ -84,7 +84,7 @@ internal fun SupportDialog(onDismiss: () -> Unit) {
 
 /** Blurs the app behind the dialog. Below Android 12, or in Performance mode, the dialog's usual dimming stays alone. */
 @Composable
-private fun BlurBehind() {
+internal fun BlurBehind() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || LocalPerformance.current) return
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     val radius = with(LocalDensity.current) { 22.dp.roundToPx() }

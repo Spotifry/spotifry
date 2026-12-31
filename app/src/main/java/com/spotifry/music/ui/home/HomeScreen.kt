@@ -143,6 +143,8 @@ fun HomeScreen(
     onSearch: () -> Unit = {}, onImport: () -> Unit = {}, onMood: (Mood) -> Unit = {},
     onForYouMore: (Song) -> Unit = onMore,
     photo: ImageBitmap? = null, onOpenProfile: () -> Unit = {},
+    /** New Year's fireworks behind the top of the page, once; then [onFireworksEnd]. */
+    fireworks: Boolean = false, onFireworksEnd: () -> Unit = {},
 ) {
     val recent by vm.recentOrNull.collectAsStateWithLifecycle()
     val forYou by vm.forYou.collectAsStateWithLifecycle()
@@ -162,6 +164,7 @@ fun HomeScreen(
         player = player, onToggle = onToggle, onPause = onPause, onOpenPlayer = onOpenPlayer, playlists = playlists, covers = covers,
         onOpenPlaylist = onOpenPlaylist, onPlayPlaylist = onPlayPlaylist, onSearch = onSearch, onImport = onImport, onMood = onMood,
         forYou = forYou, onForYouMore = onForYouMore, onForYouTouched = vm::forYouTouched, photo = photo, onOpenProfile = onOpenProfile,
+        fireworks = fireworks, onFireworksEnd = onFireworksEnd,
     )
 }
 
@@ -189,6 +192,7 @@ fun HomeContent(
     forYou: List<Song>? = emptyList(), onForYouMore: (Song) -> Unit = onMore, onForYouTouched: () -> Unit = {},
     /** The profile photo from Settings; null shows the person icon. */
     photo: ImageBitmap? = null, onOpenProfile: () -> Unit = {},
+    fireworks: Boolean = false, onFireworksEnd: () -> Unit = {},
 ) {
     val songs = recent.map { it.toSong() }
     // a song that has run to its end is back to being the last one played
@@ -220,6 +224,7 @@ fun HomeContent(
     val performance = com.spotifry.music.ui.theme.LocalPerformance.current
     Box(Modifier.fillMaxSize().then(if (performance) Modifier else Modifier.hazeSource(strip))) {
     HomeBackdrop(blur, cover, heroSong != null)
+    if (fireworks) com.spotifry.music.ui.newyear.HomeFireworks(onFireworksEnd)
     LazyColumn(Modifier.fillMaxSize(), state = page, contentPadding = PaddingValues(bottom = bottomInset + 20.dp)) {
         item { TopRow(photo, onOpenProfile, recapYear, onRecap, onOpenSettings) }
         item { Greeting(if (loading || heroSong != null) "Pick up where you left off" else "Let's find your first song", Modifier.splashTarget("greeting")) }
@@ -335,10 +340,9 @@ private fun LazyListScope.mostPlayedShape() {
 /** Past this many songs in the history, Home has enough of your own to show. */
 private const val MOODS_UNTIL_PLAYED = 5
 
-/** "Good evening." for [hour], the full stop in [accent]; the splash writes the same words. */
-fun greetingText(hour: Int, accent: Color) = buildAnnotatedString {
-    val part = hourKind(hour).lowercase()
-    append("Good $part"); withStyle(SpanStyle(color = accent)) { append(".") }
+/** "Good evening." for [hour], or the New Year's words on those days, the full stop in [accent]; the splash writes the same words. */
+fun greetingText(hour: Int, accent: Color, day: java.time.LocalDate = java.time.LocalDate.now()) = buildAnnotatedString {
+    append(com.spotifry.music.ui.newyear.newYearGreeting(day) ?: "Good ${hourKind(hour).lowercase()}"); withStyle(SpanStyle(color = accent)) { append(".") }
 }
 
 /** Photo, then the year button and Settings on the right. 48 dp tall; the photo and both buttons are 48 dp to tap. */
