@@ -1,7 +1,8 @@
 name: discord
 
 # Posts each new release to the Discord server's change-logs channel, with its notes, as the channel's own webhook
-# (its name and picture). iPhone betas are pre-releases and are skipped. "Run workflow" posts a release again by its tag.
+# (its name and picture). iPhone betas are pre-releases and are skipped. "Run workflow" posts a release by its tag,
+# from this repo or the desktop's.
 on:
   release:
     types: [published]
@@ -10,6 +11,10 @@ on:
       tag:
         description: Release tag to post, e.g. v1.4.0
         required: true
+      repo:
+        description: Which app the release belongs to
+        type: choice
+        options: [Spotifry/spotifry, Spotifry/spotifry-desktop]
 
 permissions:
   contents: read
@@ -24,8 +29,9 @@ jobs:
           WEBHOOK: ${{ secrets.DISCORD_RELEASES_WEBHOOK }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ inputs.repo || github.repository }}
         run: |
-          gh api "repos/${{ github.repository }}/releases/tags/$TAG" > release.json
+          gh api "repos/$REPO/releases/tags/$TAG" > release.json
           # Discord takes at most 4096 characters in an embed's text
           jq '{
             content: ("**" + .name + "** is out"),
